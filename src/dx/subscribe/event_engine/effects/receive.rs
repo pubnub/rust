@@ -2,7 +2,7 @@ use futures::TryFutureExt;
 use log::info;
 
 use crate::{
-    core::PubNubError,
+    core::{event_engine::CancellationTask, PubNubError},
     dx::subscribe::{
         event_engine::{
             effects::SubscribeEffectExecutor, types::SubscriptionParams, SubscribeEvent,
@@ -16,7 +16,7 @@ use crate::{
 pub(crate) async fn execute(
     input: &SubscriptionInput,
     cursor: &SubscriptionCursor,
-    effect_id: &str,
+    cancel_task: CancellationTask,
     executor: &Arc<SubscribeEffectExecutor>,
 ) -> Vec<SubscribeEvent> {
     info!(
@@ -34,7 +34,7 @@ pub(crate) async fn execute(
         channels: &input.channels(),
         channel_groups: &input.channel_groups(),
         cursor: Some(cursor),
-        effect_id,
+        cancel_task,
     })
     .map_ok_or_else(
         |error| {
@@ -57,7 +57,10 @@ pub(crate) async fn execute(
 #[cfg(test)]
 mod should {
     use super::*;
-    use crate::{core::PubNubError, dx::subscribe::result::SubscribeResult};
+    use crate::{
+        core::{event_engine::CancellationSource, PubNubError},
+        dx::subscribe::result::SubscribeResult,
+    };
     use futures::FutureExt;
 
     #[tokio::test]
@@ -66,7 +69,6 @@ mod should {
             assert_eq!(params.channels, &Some(vec!["ch1".to_string()]));
             assert_eq!(params.channel_groups, &Some(vec!["cg1".to_string()]));
             assert_eq!(params.cursor, Some(&Default::default()));
-            assert_eq!(params.effect_id, "id");
 
             async move {
                 Ok(SubscribeResult {
@@ -83,7 +85,7 @@ mod should {
                 &Some(vec!["cg1".to_string()]),
             ),
             &Default::default(),
-            "id",
+            CancellationSource::new().task(),
             &mock_receive_function,
         )
         .await;
@@ -113,7 +115,7 @@ mod should {
                 &Some(vec!["cg1".to_string()]),
             ),
             &Default::default(),
-            "id",
+            CancellationSource::new().task(),
             &mock_receive_function,
         )
         .await;
@@ -136,7 +138,7 @@ mod should {
                 &Some(vec!["cg1".to_string()]),
             ),
             &Default::default(),
-            "id",
+            CancellationSource::new().task(),
             &mock_receive_function,
         )
         .await;
