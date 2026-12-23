@@ -742,7 +742,7 @@ mod should {
                 "custom_message_type".to_string(),
                 "message_type".to_string(),
             ),
-            ("meta".to_string(), "{\"k\":\"v\"}".to_string()),
+            ("meta".to_string(), "{\"k\":\"v&w=x\"}".to_string()),
             ("seqn".to_string(), "1".to_string()),
             ("pnsdk".to_string(), "rust/1.2".to_string()),
         ]);
