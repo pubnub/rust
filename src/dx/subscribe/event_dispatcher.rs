@@ -19,6 +19,11 @@ use crate::{
     },
 };
 
+/// Maximum number of events which can be queued while there are no listeners.
+///
+/// Matches the queue size of the [`DataStream`] which will receive them.
+const MAX_QUEUED_EVENTS: usize = 100;
+
 #[derive(Debug)]
 pub(crate) struct EventDispatcher {
     /// Whether listener streams has been created or not.
@@ -77,6 +82,8 @@ pub(crate) struct EventDispatcher {
     pub(crate) streams: RwLock<Option<Vec<DataStream<Update>>>>,
 
     /// List of updates to be delivered to stream listener.
+    ///
+    /// Only the latest [`MAX_QUEUED_EVENTS`] are kept.
     pub(crate) updates: RwLock<VecDeque<SubscribeStreamEvent>>,
 }
 
@@ -104,7 +111,7 @@ impl EventDispatcher {
             presence_streams: Default::default(),
             status_streams: Default::default(),
             streams: Default::default(),
-            updates: RwLock::new(VecDeque::with_capacity(100)),
+            updates: RwLock::new(VecDeque::with_capacity(MAX_QUEUED_EVENTS)),
         }
     }
     pub fn status_stream(&self) -> DataStream<ConnectionStatus> {
@@ -121,8 +128,7 @@ impl EventDispatcher {
     /// Dispatch events to the designated stream types.
     pub fn handle_status(&self, status: ConnectionStatus) {
         if !*self.has_streams.read() {
-            let mut updates_slot = self.updates.write();
-            updates_slot.push_back(SubscribeStreamEvent::Status(status));
+            self.queue_events([SubscribeStreamEvent::Status(status)]);
             return;
         }
 
@@ -134,8 +140,7 @@ impl EventDispatcher {
     /// Dispatch events to the designated stream types.
     pub fn handle_events(&self, events: Vec<Update>) {
         if !*self.has_streams.read() {
-            let mut updates_slot = self.updates.write();
-            updates_slot.extend(events.into_iter().map(SubscribeStreamEvent::Update));
+            self.queue_events(events.into_iter().map(SubscribeStreamEvent::Update));
             return;
         }
 
@@ -171,6 +176,22 @@ impl EventDispatcher {
             }
 
             self.push_event_to_stream(&event, &streams);
+        }
+    }
+
+    /// Queue events until the first listener will be attached.
+    ///
+    /// The earliest events are dropped when the queue is full.
+    fn queue_events<I>(&self, events: I)
+    where
+        I: IntoIterator<Item = SubscribeStreamEvent>,
+    {
+        let mut updates_slot = self.updates.write();
+        for event in events {
+            if updates_slot.len() == MAX_QUEUED_EVENTS {
+                updates_slot.pop_front();
+            }
+            updates_slot.push_back(event);
         }
     }
 
@@ -484,6 +505,34 @@ mod it_should {
         dispatcher.handle_events(events.clone());
 
         assert_eq!(dispatcher.updates.read().len(), events.len() + 1);
+    }
+
+    #[tokio::test]
+    async fn keep_only_latest_events_when_there_no_listeners() {
+        let dispatcher = EventDispatcher::new();
+        let message = |id: usize| {
+            Update::Message(Message {
+                data: id.to_string().into_bytes(),
+                ..Default::default()
+            })
+        };
+
+        // Exceed queue size with single events and with one large batch.
+        (0..150).for_each(|id| dispatcher.handle_events(vec![message(id)]));
+        assert_eq!(dispatcher.updates.read().len(), 100);
+        dispatcher.handle_events((150..400).map(message).collect());
+        assert_eq!(dispatcher.updates.read().len(), 100);
+
+        let received: Vec<_> = dispatcher.messages_stream().take(100).collect().await;
+        assert_eq!(received[0].data, b"300");
+        assert_eq!(received[99].data, b"399");
+    }
+
+    #[test]
+    fn limit_queued_statuses_when_there_no_listeners() {
+        let dispatcher = EventDispatcher::new();
+        (0..150).for_each(|_| dispatcher.handle_status(ConnectionStatus::Connected));
+        assert_eq!(dispatcher.updates.read().len(), 100);
     }
 
     #[tokio::test]
