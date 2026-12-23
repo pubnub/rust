@@ -431,7 +431,7 @@ pub mod blocking {
 
             #[cfg(feature = "std")]
             if timeout.gt(&0) {
-                builder = builder.timeout(core::time::Duration::from_micros(timeout))
+                builder = builder.timeout(core::time::Duration::from_secs(timeout))
             }
 
             #[cfg(not(feature = "std"))]
@@ -648,6 +648,40 @@ pub mod blocking {
             })
             .await
             .unwrap();
+        }
+
+        #[cfg(feature = "std")]
+        #[test_case(0, 5, true ; "wait for response within timeout")]
+        #[test_case(3, 1, false ; "fail when response is slower than timeout")]
+        #[tokio::test]
+        async fn treat_request_timeout_as_seconds(delay: u64, timeout: u64, succeeds: bool) {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_string("[1,\"Sent\",\"16787176144828000\"]")
+                        .set_delay(core::time::Duration::from_secs(delay)),
+                )
+                .mount(&server)
+                .await;
+
+            let hostname = server.uri();
+            let result = tokio::task::spawn_blocking(move || {
+                let transport = TransportReqwest {
+                    reqwest_client: reqwest::blocking::Client::default(),
+                    hostname,
+                };
+
+                transport.send(TransportRequest {
+                    path: "/path".into(),
+                    timeout,
+                    ..Default::default()
+                })
+            })
+            .await
+            .unwrap();
+
+            assert_eq!(result.is_ok(), succeeds, "{result:?}");
         }
 
         #[tokio::test]
