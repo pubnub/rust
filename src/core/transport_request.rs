@@ -122,11 +122,13 @@ impl TransportRequest {
                 let deserializer_clone = deserializer.clone();
 
                 // Request configured endpoint.
-                let response = transport.send(self.clone()).await;
-                last_result = Self::deserialize(
-                    response?.clone(),
-                    Box::new(move |bytes| deserializer_clone.deserialize(bytes)),
-                );
+                last_result = match transport.send(self.clone()).await {
+                    Ok(response) => Self::deserialize(
+                        response,
+                        Box::new(move |bytes| deserializer_clone.deserialize(bytes)),
+                    ),
+                    Err(error) => Err(error),
+                };
 
                 let Err(error) = last_result.as_ref() else {
                     break;
@@ -184,11 +186,13 @@ impl TransportRequest {
                 let deserializer_clone = deserializer.clone();
 
                 // Request configured endpoint.
-                let response = transport.send(self.clone()).await;
-                last_result = Self::deserialize(
-                    response?.clone(),
-                    Box::new(move |bytes| deserializer_clone.deserialize(bytes)),
-                );
+                last_result = match transport.send(self.clone()).await {
+                    Ok(response) => Self::deserialize(
+                        response,
+                        Box::new(move |bytes| deserializer_clone.deserialize(bytes)),
+                    ),
+                    Err(error) => Err(error),
+                };
 
                 let Err(error) = last_result.as_ref() else {
                     break;
