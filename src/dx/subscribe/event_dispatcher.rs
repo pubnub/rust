@@ -181,7 +181,8 @@ impl EventDispatcher {
 
     /// Queue events until the first listener will be attached.
     ///
-    /// The earliest events are dropped when the queue is full.
+    /// When the queue is full, the earliest update is dropped. Connection
+    /// statuses are dropped only if there are no updates in the queue.
     fn queue_events<I>(&self, events: I)
     where
         I: IntoIterator<Item = SubscribeStreamEvent>,
@@ -189,7 +190,10 @@ impl EventDispatcher {
         let mut updates_slot = self.updates.write();
         for event in events {
             if updates_slot.len() == MAX_QUEUED_EVENTS {
-                updates_slot.pop_front();
+                let earliest_update = updates_slot
+                    .iter()
+                    .position(|event| matches!(event, SubscribeStreamEvent::Update(_)));
+                updates_slot.remove(earliest_update.unwrap_or_default());
             }
             updates_slot.push_back(event);
         }
@@ -526,6 +530,19 @@ mod it_should {
         let received: Vec<_> = dispatcher.messages_stream().take(100).collect().await;
         assert_eq!(received[0].data, b"300");
         assert_eq!(received[99].data, b"399");
+    }
+
+    #[tokio::test]
+    async fn keep_status_when_queue_is_full_of_updates() {
+        let dispatcher = EventDispatcher::new();
+        dispatcher.handle_status(ConnectionStatus::Connected);
+        (0..150).for_each(|_| dispatcher.handle_events(vec![Update::Message(Default::default())]));
+
+        assert_eq!(dispatcher.updates.read().len(), 100);
+        assert_eq!(
+            dispatcher.status_stream().next().await,
+            Some(ConnectionStatus::Connected)
+        );
     }
 
     #[test]
