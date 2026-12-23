@@ -33,7 +33,6 @@ async fn main() -> Result<(), Box<dyn snafu::Error>> {
             secret_key: None,
         })
         .with_user_id("user_id")
-        .with_filter_expression("some_filter")
         .with_heartbeat_value(100)
         .with_heartbeat_interval(5)
         .build()?;
