@@ -115,7 +115,7 @@ impl Transport for TransportReqwest {
             .send()
             .await
             .map_err(|e| PubNubError::Transport {
-                details: e.without_url().to_string(),
+                details: error_details(e),
                 response: None,
             })?;
 
@@ -129,7 +129,7 @@ impl Transport for TransportReqwest {
             .bytes()
             .await
             .map_err(|e| PubNubError::Transport {
-                details: e.without_url().to_string(),
+                details: error_details(e),
                 response: Some(Box::new(TransportResponse {
                     status: status.into(),
                     headers: extract_headers(&headers),
@@ -249,7 +249,7 @@ fn prepare_url(hostname: &str, path: &str, query_params: &HashMap<String, String
 const REDACTED: &str = "***";
 
 /// Query parameters with credentials or user-provided data.
-const REDACTED_QUERY_PARAMETERS: [&str; 4] = ["auth", "signature", "meta", "state"];
+const REDACTED_QUERY_PARAMETERS: [&str; 5] = ["auth", "signature", "meta", "state", "filter-expr"];
 
 /// Request path which is safe to log.
 ///
@@ -287,6 +287,21 @@ fn loggable_query(query_parameters: &HashMap<String, String>) -> String {
 
             format!("{query}{separator}{key}={value}")
         })
+}
+
+/// Description of the transport error with its causes.
+///
+/// Request URL is removed because it contains sensitive data.
+fn error_details(error: reqwest::Error) -> String {
+    let error = error.without_url();
+    let mut details = error.to_string();
+    let mut source = core::error::Error::source(&error);
+    while let Some(cause) = source {
+        details = format!("{details}: {cause}");
+        source = cause.source();
+    }
+
+    details
 }
 
 fn extract_headers(headers: &HeaderMap) -> HashMap<String, String> {
@@ -416,13 +431,10 @@ pub mod blocking {
             transport::PUBNUB_DEFAULT_BASE_URL, PubNubError, TransportMethod, TransportRequest,
             TransportResponse,
         },
-        lib::alloc::{
-            boxed::Box,
-            string::{String, ToString},
-        },
+        lib::alloc::{boxed::Box, string::String},
         transport::reqwest::{
-            create_result, extract_headers, loggable_path, loggable_query, prepare_headers,
-            prepare_url,
+            create_result, error_details, extract_headers, loggable_path, loggable_query,
+            prepare_headers, prepare_url,
         },
         PubNubClientBuilder,
     };
@@ -494,7 +506,7 @@ pub mod blocking {
                 .headers(headers)
                 .send()
                 .map_err(|e| PubNubError::Transport {
-                    details: e.without_url().to_string(),
+                    details: error_details(e),
                     response: None,
                 })?;
 
@@ -507,7 +519,7 @@ pub mod blocking {
             result
                 .bytes()
                 .map_err(|e| PubNubError::Transport {
-                    details: e.without_url().to_string(),
+                    details: error_details(e),
                     response: Some(Box::new(TransportResponse {
                         status: status.into(),
                         headers: extract_headers(&headers),
@@ -901,6 +913,7 @@ mod should {
 
         assert!(!error.contains("access-token"), "{error}");
         assert!(!error.contains("message%22"), "{error}");
+        assert!(error.to_lowercase().contains("connect"), "{error}");
     }
 
     #[test_case("/publish/pub/sub/0/ch/0/%22secret%22", "/publish/pub/sub/0/ch/0/***" ; "published message")]
@@ -917,6 +930,7 @@ mod should {
     #[test_case("signature", "***" ; "signature")]
     #[test_case("meta", "***" ; "message metadata")]
     #[test_case("state", "***" ; "presence state")]
+    #[test_case("filter-expr", "***" ; "filter expression")]
     #[test_case("uuid", "value" ; "user id")]
     fn hide_sensitive_data_in_logged_query(name: &str, expected: &str) {
         let query = HashMap::from([(name.to_string(), "value".to_string())]);
