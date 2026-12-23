@@ -53,6 +53,28 @@ fn events_and_invocations_history() -> Vec<Vec<String>> {
     lines
 }
 
+/// Wait until at least `count` events and invocations are logged.
+///
+/// The event engine logs invocations from a background task, so they can appear
+/// in the log after the step which caused them is completed. Returns what has
+/// been logged so far if there are not enough entries after 500 milliseconds.
+/// The wait is shorter than the smallest heartbeat interval (1 second), so late
+/// heartbeats are still reported.
+async fn wait_for_history(count: usize) -> Vec<Vec<String>> {
+    let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_millis(500);
+    let mut history = events_and_invocations_history();
+
+    while history.len() < count && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(tokio::time::Duration::from_millis(10)).await;
+        history = events_and_invocations_history();
+        // The event engine keeps working while we wait: ignore entries which
+        // have been logged after the expected ones.
+        history.truncate(count);
+    }
+
+    history
+}
+
 fn event_occurrence_count(history: Vec<Vec<String>>, event: String) -> usize {
     history
         .iter()
@@ -84,7 +106,6 @@ fn match_history_to_feature(history: Vec<Vec<String>>, table: &Table) {
         let received = {
             history
                 .iter()
-                .skip(1)
                 .map(|pair| format!("    ({}) {}", pair[0], pair[1]))
                 .collect::<Vec<String>>()
                 .join("\n")
@@ -197,9 +218,9 @@ async fn event_engine_history_empty(_world: &mut PubNubWorld) {
 
 #[then("I observe the following Events and Invocations of the Presence EE:")]
 async fn event_engine_history(_world: &mut PubNubWorld, step: &Step) {
-    let history = events_and_invocations_history();
-
     if let Some(table) = step.table.as_ref() {
+        // The first row is a table header.
+        let history = wait_for_history(table.rows.len() - 1).await;
         match_history_to_feature(history, table);
     } else {
         panic!("Unable table content.")
