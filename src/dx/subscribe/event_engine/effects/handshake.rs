@@ -1,7 +1,7 @@
 use futures::TryFutureExt;
 use log::info;
 
-use crate::core::PubNubError;
+use crate::core::{event_engine::CancellationTask, PubNubError};
 use crate::subscribe::SubscriptionCursor;
 use crate::{
     dx::subscribe::event_engine::{
@@ -13,7 +13,7 @@ use crate::{
 pub(super) async fn execute(
     input: &SubscriptionInput,
     cursor: &Option<SubscriptionCursor>,
-    effect_id: &str,
+    cancel_task: CancellationTask,
     executor: &Arc<SubscribeEffectExecutor>,
 ) -> Vec<SubscribeEvent> {
     info!(
@@ -30,7 +30,7 @@ pub(super) async fn execute(
         channels: &input.channels(),
         channel_groups: &input.channel_groups(),
         cursor: None,
-        effect_id,
+        cancel_task,
     })
     .map_ok_or_else(
         |error| {
@@ -60,7 +60,10 @@ pub(super) async fn execute(
 #[cfg(test)]
 mod should {
     use super::*;
-    use crate::{core::PubNubError, dx::subscribe::SubscribeResult};
+    use crate::{
+        core::{event_engine::CancellationSource, PubNubError},
+        dx::subscribe::SubscribeResult,
+    };
     use futures::FutureExt;
 
     #[tokio::test]
@@ -69,7 +72,6 @@ mod should {
             assert_eq!(params.channels, &Some(vec!["ch1".to_string()]));
             assert_eq!(params.channel_groups, &Some(vec!["cg1".to_string()]));
             assert_eq!(params.cursor, None);
-            assert_eq!(params.effect_id, "id");
 
             async move {
                 Ok(SubscribeResult {
@@ -86,7 +88,7 @@ mod should {
                 &Some(vec!["cg1".to_string()]),
             ),
             &None,
-            "id",
+            CancellationSource::new().task(),
             &mock_handshake_function,
         )
         .await;
@@ -116,7 +118,7 @@ mod should {
                 &Some(vec!["cg1".to_string()]),
             ),
             &None,
-            "id",
+            CancellationSource::new().task(),
             &mock_handshake_function,
         )
         .await;
@@ -139,7 +141,7 @@ mod should {
                 &Some(vec!["cg1".to_string()]),
             ),
             &None,
-            "id",
+            CancellationSource::new().task(),
             &mock_handshake_function,
         )
         .await;

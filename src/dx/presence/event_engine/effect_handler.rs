@@ -3,12 +3,10 @@
 //! The module contains the [`PresenceEffectHandler`] type, which is used by
 //! event engine for
 
-use async_channel::Sender;
-use spin::RwLock;
 use uuid::Uuid;
 
 use crate::{
-    core::event_engine::EffectHandler,
+    core::event_engine::{CancellationSource, EffectHandler},
     lib::{
         alloc::sync::Arc,
         core::fmt::{Debug, Formatter, Result},
@@ -32,9 +30,6 @@ pub(crate) struct PresenceEffectHandler {
 
     /// Heartbeat interval wait function pointer.
     wait_call: Arc<WaitEffectExecutor>,
-
-    /// Cancellation channel.
-    cancellation_channel: Sender<String>,
 }
 
 impl PresenceEffectHandler {
@@ -43,13 +38,11 @@ impl PresenceEffectHandler {
         heartbeat_call: Arc<HeartbeatEffectExecutor>,
         leave_call: Arc<LeaveEffectExecutor>,
         wait_call: Arc<WaitEffectExecutor>,
-        cancellation_channel: Sender<String>,
     ) -> Self {
         Self {
             heartbeat_call,
             leave_call,
             wait_call,
-            cancellation_channel,
         }
     }
 }
@@ -69,10 +62,9 @@ impl EffectHandler<PresenceEffectInvocation, PresenceEffect> for PresenceEffectH
             }),
             PresenceEffectInvocation::Wait { input } => Some(PresenceEffect::Wait {
                 id: Uuid::new_v4().to_string(),
-                cancelled: RwLock::new(false),
                 input: input.clone(),
                 executor: self.wait_call.clone(),
-                cancellation_channel: self.cancellation_channel.clone(),
+                cancellation: CancellationSource::new(),
             }),
             _ => None,
         }

@@ -395,8 +395,6 @@ mod should {
     }
 
     fn event_engine() -> Arc<SubscribeEventEngine> {
-        let (cancel_tx, _) = async_channel::bounded(1);
-
         SubscribeEventEngine::new(
             SubscribeEffectHandler::new(
                 Arc::new(move |_| {
@@ -414,7 +412,6 @@ mod should {
                 Arc::new(Box::new(|_, _| {
                     // Do nothing yet
                 })),
-                cancel_tx,
             ),
             SubscribeState::Unsubscribed,
             RuntimeTokio,
