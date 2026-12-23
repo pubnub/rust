@@ -218,7 +218,9 @@ where
             self.event_handlers.write().remove(event_handler_id);
         }
 
-        self.change_subscription(Some(&upgraded_event_handler.subscription_input(false)));
+        // Include everything what handler used: `change_subscription` will find out
+        // which channels and groups are still used by other handlers.
+        self.change_subscription(Some(&upgraded_event_handler.subscription_input(true)));
     }
 
     pub fn unregister_all(&mut self) {
@@ -380,7 +382,7 @@ mod should {
             event_engine::{SubscribeEffectHandler, SubscribeState},
             result::SubscribeResult,
             types::Message,
-            EventEmitter, Subscriber, SubscriptionOptions, Update,
+            EventEmitter, Subscriber, SubscriptionParams, SubscriptionSet, Update,
         },
         lib::alloc::sync::Arc,
         providers::futures_tokio::RuntimeTokio,
@@ -559,28 +561,50 @@ mod should {
     async fn remove_only_channels_not_used_by_another_subscription() {
         let client = client();
         let engine = event_engine();
+        let left: Arc<RwLock<Vec<String>>> = Default::default();
+        #[cfg(feature = "presence")]
+        let left_channels = left.clone();
         let mut manager = SubscriptionManager::new(
             engine.clone(),
             #[cfg(feature = "presence")]
             Arc::new(|_, _, _| {}),
             #[cfg(feature = "presence")]
-            Arc::new(|channels, _, _| {
-                assert_eq!(channels, Some(vec!["test-pnpres".to_string()]));
+            Arc::new(move |channels, _, _| {
+                left_channels.write().extend(channels.unwrap_or_default());
             }),
         );
-        let with_presence = client
-            .channel("test")
-            .subscription(Some(vec![SubscriptionOptions::ReceivePresenceEvents]));
-        let without_presence = client.channel("test").subscription(None);
-        let handler1: Weak<dyn EventHandler<_, _> + Send + Sync> =
-            Arc::downgrade(&with_presence.inner) as _;
+        let set = client.subscription(SubscriptionParams {
+            channels: Some(&["shared", "unused"]),
+            channel_groups: None,
+            options: None,
+        });
+        let subscription = client.channel("shared").subscription(None);
+        let handler1: Weak<dyn EventHandler<_, _> + Send + Sync> = Arc::downgrade(&set.inner) as _;
         let handler2: Weak<dyn EventHandler<_, _> + Send + Sync> =
-            Arc::downgrade(&without_presence.inner) as _;
+            Arc::downgrade(&subscription.inner) as _;
 
+        // Simulate `.subscribe()` call.
+        let entities = |set: &SubscriptionSet<_, _>| {
+            set.subscriptions
+                .read()
+                .iter()
+                .map(|subscription| subscription.entity.clone())
+                .collect::<Vec<_>>()
+        };
+        entities(&set)
+            .iter()
+            .for_each(|entity| entity.increase_subscriptions_count());
         manager.register(&handler1, None);
         manager.register(&handler2, None);
+
+        // Channels should be removed even if set doesn't count as their user anymore.
+        entities(&set)
+            .iter()
+            .for_each(|entity| entity.decrease_subscriptions_count());
         manager.unregister(&handler1);
 
-        assert_eq!(engine_channels(&engine), vec!["test".to_string()]);
+        assert_eq!(engine_channels(&engine), vec!["shared".to_string()]);
+        #[cfg(feature = "presence")]
+        assert_eq!(*left.read(), vec!["unused".to_string()]);
     }
 }
