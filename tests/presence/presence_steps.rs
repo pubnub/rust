@@ -106,7 +106,6 @@ fn match_history_to_feature(history: Vec<Vec<String>>, table: &Table) {
         let received = {
             history
                 .iter()
-                .skip(1)
                 .map(|pair| format!("    ({}) {}", pair[0], pair[1]))
                 .collect::<Vec<String>>()
                 .join("\n")
