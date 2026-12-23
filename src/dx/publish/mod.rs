@@ -285,9 +285,9 @@ where
 
         let mut m_vec = self.message.serialize()?;
         if let Some(cryptor) = cryptor {
-            if let Ok(encrypted) = cryptor.encrypt(m_vec.to_vec()) {
-                m_vec = format!("\"{}\"", general_purpose::STANDARD.encode(encrypted)).into_bytes();
-            }
+            // Never fall back to the unencrypted message if encryption failed.
+            let encrypted = cryptor.encrypt(m_vec)?;
+            m_vec = format!("\"{}\"", general_purpose::STANDARD.encode(encrypted)).into_bytes();
         }
 
         if self.use_post {
@@ -705,5 +705,70 @@ mod should {
             .await;
 
         assert!(result.is_err());
+    }
+
+    #[derive(Debug)]
+    struct FailingCryptor;
+
+    impl CryptoProvider for FailingCryptor {
+        fn encrypt(&self, _data: vec::Vec<u8>) -> Result<vec::Vec<u8>, PubNubError> {
+            Err(PubNubError::Encryption {
+                details: "Encryption failed".into(),
+            })
+        }
+
+        fn decrypt(&self, data: vec::Vec<u8>) -> Result<vec::Vec<u8>, PubNubError> {
+            Ok(data)
+        }
+    }
+
+    #[test_case(false ; "with GET")]
+    #[test_case(true ; "with POST")]
+    #[tokio::test]
+    async fn return_error_and_send_nothing_when_encryption_fails(use_post: bool) {
+        use crate::lib::core::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Default)]
+        struct CountingTransport {
+            requests: Arc<AtomicUsize>,
+        }
+
+        #[async_trait::async_trait]
+        impl Transport for CountingTransport {
+            async fn send(
+                &self,
+                _request: TransportRequest,
+            ) -> Result<TransportResponse, PubNubError> {
+                self.requests.fetch_add(1, Ordering::SeqCst);
+                Ok(TransportResponse {
+                    status: 200,
+                    body: Some(b"[1, \"Sent\", \"1234567890\"]".to_vec()),
+                    ..Default::default()
+                })
+            }
+        }
+
+        let transport = CountingTransport::default();
+        let requests = transport.requests.clone();
+        let client = PubNubClientBuilder::with_transport(transport)
+            .with_keyset(Keyset {
+                publish_key: Some("pub"),
+                subscribe_key: "sub",
+                secret_key: None,
+            })
+            .with_user_id("user")
+            .with_cryptor(FailingCryptor)
+            .build()
+            .unwrap();
+
+        let result = client
+            .publish_message("secret")
+            .channel("channel")
+            .use_post(use_post)
+            .execute()
+            .await;
+
+        assert!(matches!(result, Err(PubNubError::Encryption { .. })));
+        assert_eq!(requests.load(Ordering::SeqCst), 0);
     }
 }
