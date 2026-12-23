@@ -57,15 +57,14 @@ fn events_and_invocations_history() -> Vec<Vec<String>> {
 ///
 /// The event engine logs invocations from a background task, so they can appear
 /// in the log after the step which caused them is completed. Returns what has
-/// been logged so far if there are not enough entries after 2 seconds.
+/// been logged so far if there are not enough entries after 500 milliseconds.
+/// The wait is shorter than the smallest heartbeat interval (1 second), so late
+/// heartbeats are still reported.
 async fn wait_for_history(count: usize) -> Vec<Vec<String>> {
+    let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_millis(500);
     let mut history = events_and_invocations_history();
 
-    for _ in 0..200 {
-        if history.len() >= count {
-            break;
-        }
-
+    while history.len() < count && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(tokio::time::Duration::from_millis(10)).await;
         history = events_and_invocations_history();
         // The event engine keeps working while we wait: ignore entries which
