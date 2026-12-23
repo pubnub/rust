@@ -285,10 +285,15 @@ where
     }
 
     fn change_subscription(&self, removed: Option<&SubscriptionInput>) {
-        let mut inputs = self.current_input();
+        let inputs = self.current_input();
 
-        if let Some(removed) = removed {
-            inputs -= removed.clone();
+        // Channels and groups which are still used by other event handlers should
+        // stay subscribed.
+        let unused = removed.map(|removed| removed.clone() - inputs.clone());
+        if let (Some(removed), Some(unused)) = (removed, &unused) {
+            if !removed.is_empty && unused.is_empty {
+                return;
+            }
         }
 
         let channels = inputs.channels();
@@ -296,15 +301,15 @@ where
 
         #[cfg(feature = "presence")]
         {
-            (!inputs.is_empty && removed.is_none()).then(|| {
+            (!inputs.is_empty && unused.is_none()).then(|| {
                 self.heartbeat_call.as_ref()(channels.clone(), channel_groups.clone(), false)
             });
 
-            if let Some(removed) = removed {
-                if !removed.is_empty {
+            if let Some(unused) = unused {
+                if !unused.is_empty {
                     self.leave_call.as_ref()(
-                        removed.channels(),
-                        removed.channel_groups(),
+                        unused.channels(),
+                        unused.channel_groups(),
                         inputs.is_empty,
                     );
                 }
@@ -375,7 +380,7 @@ mod should {
             event_engine::{SubscribeEffectHandler, SubscribeState},
             result::SubscribeResult,
             types::Message,
-            EventEmitter, Subscriber, Update,
+            EventEmitter, Subscriber, SubscriptionOptions, Update,
         },
         lib::alloc::sync::Arc,
         providers::futures_tokio::RuntimeTokio,
@@ -502,5 +507,80 @@ mod should {
         );
 
         assert!(subscription.messages_stream().next().await.is_some());
+    }
+
+    /// Channels which are used by the current event engine state.
+    fn engine_channels(engine: &SubscribeEventEngine) -> Vec<String> {
+        match engine.current_state() {
+            SubscribeState::Handshaking { input, .. } | SubscribeState::Receiving { input, .. } => {
+                input.channels().unwrap_or_default()
+            }
+            _ => vec![],
+        }
+    }
+
+    #[tokio::test]
+    async fn keep_channel_used_by_another_subscription() {
+        let client = client();
+        let engine = event_engine();
+        let left: Arc<RwLock<Vec<String>>> = Default::default();
+        #[cfg(feature = "presence")]
+        let left_channels = left.clone();
+        let mut manager = SubscriptionManager::new(
+            engine.clone(),
+            #[cfg(feature = "presence")]
+            Arc::new(|_, _, _| {}),
+            #[cfg(feature = "presence")]
+            Arc::new(move |channels, _, _| {
+                left_channels.write().extend(channels.unwrap_or_default());
+            }),
+        );
+        let subscription1 = client.channel("test").subscription(None);
+        let subscription2 = client.channel("test").subscription(None);
+        let handler1: Weak<dyn EventHandler<_, _> + Send + Sync> =
+            Arc::downgrade(&subscription1.inner) as _;
+        let handler2: Weak<dyn EventHandler<_, _> + Send + Sync> =
+            Arc::downgrade(&subscription2.inner) as _;
+
+        manager.register(&handler1, None);
+        manager.register(&handler2, None);
+
+        manager.unregister(&handler1);
+        assert_eq!(engine_channels(&engine), vec!["test".to_string()]);
+        assert!(left.read().is_empty(), "`leave` sent for a used channel");
+
+        manager.unregister(&handler2);
+        assert!(engine_channels(&engine).is_empty());
+        #[cfg(feature = "presence")]
+        assert_eq!(*left.read(), vec!["test".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn remove_only_channels_not_used_by_another_subscription() {
+        let client = client();
+        let engine = event_engine();
+        let mut manager = SubscriptionManager::new(
+            engine.clone(),
+            #[cfg(feature = "presence")]
+            Arc::new(|_, _, _| {}),
+            #[cfg(feature = "presence")]
+            Arc::new(|channels, _, _| {
+                assert_eq!(channels, Some(vec!["test-pnpres".to_string()]));
+            }),
+        );
+        let with_presence = client
+            .channel("test")
+            .subscription(Some(vec![SubscriptionOptions::ReceivePresenceEvents]));
+        let without_presence = client.channel("test").subscription(None);
+        let handler1: Weak<dyn EventHandler<_, _> + Send + Sync> =
+            Arc::downgrade(&with_presence.inner) as _;
+        let handler2: Weak<dyn EventHandler<_, _> + Send + Sync> =
+            Arc::downgrade(&without_presence.inner) as _;
+
+        manager.register(&handler1, None);
+        manager.register(&handler2, None);
+        manager.unregister(&handler1);
+
+        assert_eq!(engine_channels(&engine), vec!["test".to_string()]);
     }
 }
