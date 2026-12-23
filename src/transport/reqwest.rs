@@ -39,7 +39,7 @@ use crate::{
     PubNubClientBuilder,
 };
 use bytes::Bytes;
-use log::{debug, info};
+use log::debug;
 use reqwest::{
     header::{HeaderMap, HeaderName, HeaderValue, InvalidHeaderName, InvalidHeaderValue},
     StatusCode,
@@ -79,14 +79,15 @@ pub struct TransportReqwest {
 impl Transport for TransportReqwest {
     async fn send(&self, request: TransportRequest) -> Result<TransportResponse, PubNubError> {
         let request_url = prepare_url(&self.hostname, &request.path, &request.query_parameters);
-        info!(
-            "Sending data to pubnub: {} {:?} {}",
-            request.method, request.headers, request_url
+        let method = request.method.clone();
+        let path = loggable_path(&request.path);
+        debug!(
+            "Sending data to pubnub: {method} {}{path}{}",
+            self.hostname,
+            loggable_query(&request.query_parameters)
         );
 
         let headers = prepare_headers(&request.headers)?;
-        let method = request.method.clone();
-        let path = request.path.clone();
         #[cfg(feature = "std")]
         let timeout = request.timeout;
 
@@ -114,7 +115,7 @@ impl Transport for TransportReqwest {
             .send()
             .await
             .map_err(|e| PubNubError::Transport {
-                details: e.to_string(),
+                details: e.without_url().to_string(),
                 response: None,
             })?;
 
@@ -128,7 +129,7 @@ impl Transport for TransportReqwest {
             .bytes()
             .await
             .map_err(|e| PubNubError::Transport {
-                details: e.to_string(),
+                details: e.without_url().to_string(),
                 response: Some(Box::new(TransportResponse {
                     status: status.into(),
                     headers: extract_headers(&headers),
@@ -244,6 +245,50 @@ fn prepare_url(hostname: &str, path: &str, query_params: &HashMap<String, String
     qp
 }
 
+/// Value which replaces sensitive data in logs.
+const REDACTED: &str = "***";
+
+/// Query parameters with credentials or user-provided data.
+const REDACTED_QUERY_PARAMETERS: [&str; 4] = ["auth", "signature", "meta", "state"];
+
+/// Request path which is safe to log.
+///
+/// Published message and revoked access token are part of the request path and
+/// should not be logged.
+fn loggable_path(path: &str) -> String {
+    // Number of leading path components without sensitive data.
+    let safe_components = if path.starts_with("/publish/") || path.starts_with("/signal/") {
+        // /publish/{publish_key}/{subscribe_key}/0/{channel}/0/{message}
+        7
+    } else if path.starts_with("/v3/pam/") {
+        // /v3/pam/{subscribe_key}/grant/{token}
+        5
+    } else {
+        return path.to_string();
+    };
+
+    match path.match_indices('/').nth(safe_components - 1) {
+        Some((idx, _)) => format!("{}/{REDACTED}", &path[..idx]),
+        None => path.to_string(),
+    }
+}
+
+/// Request query which is safe to log.
+fn loggable_query(query_parameters: &HashMap<String, String>) -> String {
+    query_parameters
+        .iter()
+        .fold(String::new(), |query, (key, value)| {
+            let separator = if query.is_empty() { '?' } else { '&' };
+            let value = if REDACTED_QUERY_PARAMETERS.contains(&key.as_str()) {
+                REDACTED.to_string()
+            } else {
+                url_encode(value.as_bytes())
+            };
+
+            format!("{query}{separator}{key}={value}")
+        })
+}
+
 fn extract_headers(headers: &HeaderMap) -> HashMap<String, String> {
     headers
         .iter()
@@ -260,15 +305,15 @@ fn create_result(
     body: Bytes,
     headers: &HeaderMap,
 ) -> Result<TransportResponse, PubNubError> {
+    debug!(
+        "Received response: status={} body_size={}",
+        status.as_u16(),
+        body.len()
+    );
+
     Ok(TransportResponse {
         status: status.as_u16(),
-        body: (!body.is_empty()).then(|| {
-            info!(
-                "Received payload: {}",
-                String::from_utf8(body.to_vec()).unwrap_or("can't decode body".to_string())
-            );
-            body.to_vec()
-        }),
+        body: (!body.is_empty()).then(|| body.to_vec()),
         headers: extract_headers(headers),
     })
 }
@@ -375,10 +420,13 @@ pub mod blocking {
             boxed::Box,
             string::{String, ToString},
         },
-        transport::reqwest::{create_result, extract_headers, prepare_headers, prepare_url},
+        transport::reqwest::{
+            create_result, extract_headers, loggable_path, loggable_query, prepare_headers,
+            prepare_url,
+        },
         PubNubClientBuilder,
     };
-    use log::{debug, info};
+    use log::debug;
 
     /// This struct is used to send requests to the [`PubNub API`] using the
     /// [`reqwest`] crate. It is used as the transport type for the
@@ -412,13 +460,14 @@ pub mod blocking {
     impl crate::core::blocking::Transport for TransportReqwest {
         fn send(&self, request: TransportRequest) -> Result<TransportResponse, PubNubError> {
             let request_url = prepare_url(&self.hostname, &request.path, &request.query_parameters);
-            info!(
-                "Sending data to pubnub: {} {:?} {}",
-                request.method, request.headers, request_url
+            let method = request.method.clone();
+            let path = loggable_path(&request.path);
+            debug!(
+                "Sending data to pubnub: {method} {}{path}{}",
+                self.hostname,
+                loggable_query(&request.query_parameters)
             );
             let headers = prepare_headers(&request.headers)?;
-            let method = request.method.clone();
-            let path = request.path.clone();
             #[cfg(feature = "std")]
             let timeout = request.timeout;
 
@@ -445,7 +494,7 @@ pub mod blocking {
                 .headers(headers)
                 .send()
                 .map_err(|e| PubNubError::Transport {
-                    details: e.to_string(),
+                    details: e.without_url().to_string(),
                     response: None,
                 })?;
 
@@ -458,7 +507,7 @@ pub mod blocking {
             result
                 .bytes()
                 .map_err(|e| PubNubError::Transport {
-                    details: e.to_string(),
+                    details: e.without_url().to_string(),
                     response: Some(Box::new(TransportResponse {
                         status: status.into(),
                         headers: extract_headers(&headers),
@@ -830,5 +879,58 @@ mod should {
         };
 
         assert!(transport.send(request).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn not_include_url_in_connection_error() {
+        let transport = TransportReqwest {
+            reqwest_client: reqwest::Client::default(),
+            // Nothing listens on this port.
+            hostname: "http://127.0.0.1:1".into(),
+        };
+
+        let error = transport
+            .send(TransportRequest {
+                path: "/publish/pub/sub/0/channel/0/%22message%22".into(),
+                query_parameters: HashMap::from([("auth".into(), "access-token".into())]),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+
+        assert!(!error.contains("access-token"), "{error}");
+        assert!(!error.contains("message%22"), "{error}");
+    }
+
+    #[test_case("/publish/pub/sub/0/ch/0/%22secret%22", "/publish/pub/sub/0/ch/0/***" ; "published message")]
+    #[test_case("/publish/pub/sub/0/ch/0/%22a/secret%22", "/publish/pub/sub/0/ch/0/***" ; "published message with slash")]
+    #[test_case("/publish/pub/sub/0/ch/0", "/publish/pub/sub/0/ch/0" ; "message in body")]
+    #[test_case("/v3/pam/sub/grant/secret", "/v3/pam/sub/grant/***" ; "revoked token")]
+    #[test_case("/v3/pam/sub/grant", "/v3/pam/sub/grant" ; "grant token")]
+    #[test_case("/v2/subscribe/sub/ch/0", "/v2/subscribe/sub/ch/0" ; "subscribe")]
+    fn hide_sensitive_data_in_logged_path(path: &str, expected: &str) {
+        assert_eq!(loggable_path(path), expected);
+    }
+
+    #[test_case("auth", "***" ; "access token")]
+    #[test_case("signature", "***" ; "signature")]
+    #[test_case("meta", "***" ; "message metadata")]
+    #[test_case("state", "***" ; "presence state")]
+    #[test_case("uuid", "value" ; "user id")]
+    fn hide_sensitive_data_in_logged_query(name: &str, expected: &str) {
+        let query = HashMap::from([(name.to_string(), "value".to_string())]);
+        assert_eq!(loggable_query(&query), format!("?{name}={expected}"));
+    }
+
+    #[test]
+    fn log_all_query_parameters() {
+        let query = HashMap::from([
+            ("tt".to_string(), "0".to_string()),
+            ("auth".to_string(), "token".to_string()),
+        ]);
+        let query = loggable_query(&query);
+        assert!(["?tt=0&auth=***", "?auth=***&tt=0"].contains(&query.as_str()));
+        assert!(loggable_query(&HashMap::new()).is_empty());
     }
 }
