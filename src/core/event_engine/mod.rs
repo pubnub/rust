@@ -57,7 +57,9 @@ where
 
     /// `Effect invocation` submission channel.
     ///
-    /// Channel is used to submit `invocations` for new effects execution.
+    /// Channel is used to submit `invocations` for new effects execution. It is
+    /// unbounded because invocations can be submitted from the thread which
+    /// should handle them, and waiting for free space there never ends.
     effect_dispatcher_channel: Sender<EI>,
 
     /// Current event engine state.
@@ -84,7 +86,7 @@ where
     where
         R: Runtime + 'static,
     {
-        let (channel_tx, channel_rx) = async_channel::bounded::<EI>(100);
+        let (channel_tx, channel_rx) = async_channel::unbounded::<EI>();
         let effect_dispatcher = Arc::new(EffectDispatcher::new(handler, channel_rx));
 
         let engine = Arc::new(EventEngine {
@@ -119,37 +121,29 @@ where
 
         log::debug!("Processing event: {}", event.id());
 
-        let transition = {
-            let state = self.current_state.read();
-            state.transition(event)
-        };
+        // State should stay locked until invocations are submitted. Otherwise,
+        // events processed at the same time can overwrite each other's state and
+        // submit their invocations in the wrong order.
+        let mut current_state = self.current_state.write();
+        if let Some(transition) = current_state.transition(event) {
+            if let Some(state) = transition.state {
+                *current_state = state;
+            }
 
-        if let Some(transition) = transition {
-            self.process_transition(transition)
+            transition
+                .invocations
+                .into_iter()
+                .for_each(|invocation| self.submit_invocation(invocation));
         }
     }
 
-    /// Process transition.
+    /// Submit effect invocation to the effects dispatcher.
     ///
-    /// This method is responsible for transition maintenance:
-    /// * update current state
-    /// * call effects dispatcher to process effect invocation
-    fn process_transition(&self, transition: Transition<S::State, S::Invocation>) {
-        if !*self.active.read() {
-            log::debug!("Can't process transition because the event engine is not active.");
-            return;
-        };
-
-        if let Some(state) = transition.state {
-            let mut writable_state = self.current_state.write();
-            *writable_state = state;
+    /// This call never blocks.
+    fn submit_invocation(&self, invocation: EI) {
+        if let Err(error) = self.effect_dispatcher_channel.try_send(invocation) {
+            error!("Unable dispatch invocation: {error}")
         }
-
-        transition.invocations.into_iter().for_each(|invocation| {
-            if let Err(error) = self.effect_dispatcher_channel.send_blocking(invocation) {
-                error!("Unable dispatch invocation: {error:?}")
-            }
-        });
     }
 
     /// Start state machine.
@@ -180,9 +174,7 @@ where
             *self.active.write() = false;
         }
 
-        if let Err(error) = self.effect_dispatcher_channel.send_blocking(invocation) {
-            error!("Unable dispatch invocation: {error:?}")
-        }
+        self.submit_invocation(invocation);
     }
 }
 
@@ -437,5 +429,74 @@ mod should {
     #[tokio::test]
     async fn run_effect() {
         let _engine = EventEngine::new(TestEffectHandler {}, TestState::NotStarted, TestRuntime {});
+    }
+
+    /// State which counts processed events.
+    #[derive(Debug, Clone, PartialEq)]
+    struct CounterState(usize);
+
+    impl State for CounterState {
+        type State = Self;
+        type Invocation = TestInvocation;
+        type Event = TestEvent;
+
+        fn enter(&self) -> Option<Vec<Self::Invocation>> {
+            None
+        }
+
+        fn exit(&self) -> Option<Vec<Self::Invocation>> {
+            None
+        }
+
+        fn transition(&self, _event: &TestEvent) -> Option<Transition<Self, TestInvocation>> {
+            self.transition_to(Some(Self(self.0 + 1)), None).into()
+        }
+
+        fn transition_to(
+            &self,
+            state: Option<Self>,
+            _invocations: Option<Vec<TestInvocation>>,
+        ) -> Transition<Self, TestInvocation> {
+            // Give other threads a chance to process their events.
+            std::thread::yield_now();
+            Transition {
+                invocations: vec![TestInvocation::One],
+                state,
+            }
+        }
+    }
+
+    #[test]
+    fn not_block_single_threaded_runtime_when_many_events_processed() {
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+
+        // Separate thread lets the test fail instead of hanging.
+        std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let engine =
+                        EventEngine::new(TestEffectHandler {}, CounterState(0), TestRuntime {});
+                    (0..1000).for_each(|_| engine.process(&TestEvent::One));
+                    done_tx.send(engine.current_state().0).unwrap();
+                });
+        });
+
+        let processed = done_rx.recv_timeout(std::time::Duration::from_secs(5));
+        assert_eq!(processed, Ok(1000));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn not_lose_state_changes_from_concurrent_events() {
+        let engine = EventEngine::new(TestEffectHandler {}, CounterState(0), TestRuntime {});
+
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| (0..500).for_each(|_| engine.process(&TestEvent::One)));
+            }
+        });
+
+        assert_eq!(engine.current_state().0, 2000);
     }
 }
