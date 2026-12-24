@@ -36,6 +36,9 @@ allow = [
     "Unicode-DFS-2016",
     "Unicode-3.0",
     "BSD-3-Clause",
+    # Permissive (MIT-like). Required by the rustls / aws-lc-rs TLS stack:
+    # aws-lc-rs, aws-lc-sys, rustls-webpki and untrusted.
+    "ISC",
     #"Apache-2.0 WITH LLVM-exception",
 ]
 confidence-threshold = 0.8

@@ -18,6 +18,7 @@
 //! | Requirement        | Supported version or setup                                                                                              |
 //! | ------------------ | ----------------------------------------------------------------------------------------------------------------------- |
 //! | Rust               | [Rust 1.65.0 or later](https://www.pubnub.com/docs/sdks/rust/platform-support)                                          |
+//! | TLS                | With the `reqwest` feature on non-WebAssembly targets: rustls 0.23.27 or later with aws-lc-rs (Rust 1.71.0 or later, a C compiler, and CMake or NASM on some targets). See [TLS and post-quantum key exchange](#tls-and-post-quantum-key-exchange). |
 //! | Targets            | [Windows, macOS, Unix/Linux, WebAssembly, and embedded systems](https://www.pubnub.com/docs/sdks/rust/platform-support) |
 //! | Cargo dependencies | The async Quickstart uses PubNub, Tokio, Futures, and serde_json.                                                       |
 //!
@@ -144,6 +145,20 @@
 //! Each PubNub client holds its own transport and subscription state. Create one client per application or service and reuse it. Call `subscription.unsubscribe()` to stop an individual subscription, and call `pubnub.terminate()` when the client is shutting down.
 //!
 //! Live delivery through PubNub SDKs is at-most-once. A subscriber can miss messages while disconnected or if its buffer overflows. The current Rust SDK documentation does not expose a Message Persistence client API; check [Rust Feature Support](https://www.pubnub.com/docs/sdks/rust/feature-support) before designing history-based recovery around this SDK.
+//!
+//! ## TLS and post-quantum key exchange
+//!
+//! The `reqwest` transport uses [rustls](https://docs.rs/rustls) 0.23.27 or later with the [aws-lc-rs](https://docs.rs/aws-lc-rs) crypto provider. native-tls and OpenSSL are not used. Server certificates are verified against the operating system trust store.
+//!
+//! With the default settings, the client negotiates TLS 1.3 with the hybrid post-quantum `X25519MLKEM768` key exchange. Servers without post-quantum support fall back to classical `X25519` (or another ECDHE group), and TLS 1.2 is still available.
+//!
+//! | Topic                    | Details                                                                                                                                                                                                                                                                                                                      |
+//! | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+//! | Build requirements       | aws-lc-rs compiles C code. Install a C compiler, and CMake or NASM on some targets. See the [aws-lc-rs requirements](https://aws.github.io/aws-lc-rs/requirements/index.html).                                                                                                                                                  |
+//! | Crypto provider          | The rustls crypto provider is process-wide. If none is installed when the first `TransportReqwest` is created, the SDK installs `rustls::crypto::aws_lc_rs::default_provider()`. A provider installed by your application with `CryptoProvider::install_default` is kept. Install it before you create the first PubNub client. |
+//! | Application TLS overrides | A custom provider can remove the hybrid group: the `ring` provider, `kx_groups` that do not list `X25519MLKEM768` first, or TLS version and cipher suite restrictions that exclude TLS 1.3. These configurations are not supported for post-quantum key exchange.                                                             |
+//! | Network middleboxes      | The hybrid `ClientHello` is larger because it carries an ML-KEM key share. Proxies, load balancers, or firewalls that mishandle large `ClientHello` messages can drop the handshake. Test through your own network path.                                                                                                     |
+//! | WebAssembly              | On `wasm32` targets, reqwest uses the browser `fetch` API. The browser negotiates TLS and the key exchange.                                                                                                                                                                                                                    |
 //!
 //! ## Troubleshooting
 //!
