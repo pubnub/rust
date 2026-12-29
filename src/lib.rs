@@ -28,7 +28,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! pubnub = "0.10.0"
+//! pubnub = "0.10.1"
 //! futures = "0.3"
 //! serde_json = "1.0"
 //! tokio = { version = "1", features = ["full"] }
