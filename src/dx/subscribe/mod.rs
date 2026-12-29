@@ -648,6 +648,9 @@ impl<T, D> PubNubClientInstance<T, D> {
 
     /// Update real-time events filtering expression.
     ///
+    /// The new expression is used starting from the next subscribe request. A
+    /// request which is already waiting for updates keeps the previous one.
+    ///
     /// # Arguments
     ///
     /// * `expression` - A `String` representing the filter expression.
@@ -678,6 +681,7 @@ impl<T, D> PubNubClientInstance<T, D> {
         SubscribeRequestBuilder {
             pubnub_client: Some(self.clone()),
             heartbeat: Some(self.config.presence.heartbeat_value),
+            filter_expression: Some(Some(self.filter_expression.read().clone())),
             ..Default::default()
         }
     }
@@ -952,6 +956,114 @@ mod should {
         }
 
         client.unsubscribe_all();
+    }
+
+    /// Transport which stores `filter-expr` of each subscribe request.
+    ///
+    /// Responds only to the initial requests. Others wait for updates forever.
+    struct FilterRecordingTransport(async_channel::Sender<Option<String>>);
+
+    #[async_trait::async_trait]
+    impl Transport for FilterRecordingTransport {
+        async fn send(&self, req: TransportRequest) -> Result<TransportResponse, PubNubError> {
+            if req.path.starts_with("/v2/subscribe") {
+                let filter = req.query_parameters.get("filter-expr").cloned();
+                self.0.try_send(filter).unwrap();
+
+                if req.query_parameters["tt"] != "0" {
+                    futures::future::pending::<()>().await;
+                }
+            }
+
+            Ok(transport_response(200))
+        }
+    }
+
+    fn filter_recording_client(
+        filter_expression: Option<&str>,
+    ) -> (
+        PubNubGenericClient<FilterRecordingTransport, DeserializerSerde>,
+        async_channel::Receiver<Option<String>>,
+    ) {
+        let (tx, rx) = async_channel::unbounded();
+        let mut builder = PubNubClientBuilder::with_transport(FilterRecordingTransport(tx))
+            .with_keyset(Keyset {
+                subscribe_key: "demo",
+                publish_key: Some("demo"),
+                secret_key: None,
+            })
+            .with_user_id("user");
+        if let Some(expression) = filter_expression {
+            builder = builder.with_filter_expression(expression);
+        }
+
+        (builder.build().unwrap(), rx)
+    }
+
+    /// `filter-expr` of the next subscribe request.
+    async fn next_filter(filters: &async_channel::Receiver<Option<String>>) -> Option<String> {
+        tokio::time::timeout(tokio::time::Duration::from_secs(5), filters.recv())
+            .await
+            .expect("Subscribe request should be sent")
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn send_filter_expression_from_client_configuration() {
+        let expression = "region == 'us' && tier == 'gold'";
+        let (client, filters) = filter_recording_client(Some(expression));
+        let subscription = client.channel("channel").subscription(None);
+        subscription.subscribe();
+
+        // Handshake and receive requests.
+        assert_eq!(next_filter(&filters).await.as_deref(), Some(expression));
+        assert_eq!(next_filter(&filters).await.as_deref(), Some(expression));
+    }
+
+    #[tokio::test]
+    async fn send_updated_filter_expression() {
+        let (client, filters) = filter_recording_client(None);
+        let request = || client.subscribe_request().channels(["channel".into()]);
+
+        client.set_filter_expression("a == 1");
+        request().execute().await.unwrap();
+        client.set_filter_expression("a == 2");
+        request().execute().await.unwrap();
+        client.set_filter_expression("");
+        request().execute().await.unwrap();
+
+        assert_eq!(next_filter(&filters).await.as_deref(), Some("a == 1"));
+        assert_eq!(next_filter(&filters).await.as_deref(), Some("a == 2"));
+        assert_eq!(next_filter(&filters).await, None);
+    }
+
+    #[tokio::test]
+    async fn not_send_filter_expression_by_default() {
+        let (client, filters) = filter_recording_client(None);
+        let subscription = client.channel("channel").subscription(None);
+        subscription.subscribe();
+
+        assert_eq!(next_filter(&filters).await, None);
+    }
+
+    #[tokio::test]
+    async fn prefer_filter_expression_of_raw_subscription() {
+        let (client, filters) = filter_recording_client(None);
+        client.set_filter_expression("a == 1");
+        let raw = || client.subscribe_raw().channels(["channel".into()]);
+
+        for (builder, expected) in [
+            (raw(), "a == 1"),
+            (raw().filter_expression("b == 'x y'"), "b == 'x y'"),
+        ] {
+            let mut stream = builder.execute().unwrap().stream().boxed();
+            tokio::select! {
+                _ = stream.next() => panic!("Unexpected update"),
+                filter = next_filter(&filters) => assert_eq!(filter.as_deref(), Some(expected)),
+            }
+            drop(stream);
+            while filters.try_recv().is_ok() {}
+        }
     }
 
     #[tokio::test]

@@ -73,6 +73,8 @@ pub struct TransportRequest {
     pub path: String,
 
     /// query parameters to be sent with the request
+    ///
+    /// Values aren't percent-encoded: the transport should encode them.
     pub query_parameters: HashMap<String, String>,
 
     /// method to use for the request

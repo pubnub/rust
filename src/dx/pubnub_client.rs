@@ -1029,14 +1029,11 @@ impl<T, D> PubNubClientConfigBuilder<T, D> {
     /// [`PubNubClientConfigBuilder`] that you can use to set the configuration
     /// for the client. This is a part of the [`PubNubClientConfigBuilder`].
     #[cfg(feature = "subscribe")]
-    pub fn with_filter_expression<S>(self, expression: S) -> Self
+    pub fn with_filter_expression<S>(mut self, expression: S) -> Self
     where
         S: Into<String>,
     {
-        if let Some(filter_expression) = &self.filter_expression {
-            let mut filter_expression = filter_expression.write();
-            *filter_expression = expression.into();
-        }
+        self.filter_expression = Some(Arc::new(RwLock::new(expression.into())));
 
         self
     }

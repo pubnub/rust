@@ -37,7 +37,6 @@ async fn main() -> Result<(), Box<dyn snafu::Error>> {
         .subscribe_raw()
         .channels(["my_channel".into(), "other_channel".into()].to_vec())
         .heartbeat(10)
-        .filter_expression("some_filter")
         .execute()?
         .stream()
         .try_for_each(|update| async move {

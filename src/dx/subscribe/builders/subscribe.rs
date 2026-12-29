@@ -10,10 +10,7 @@ use futures::{select_biased, FutureExt};
 use crate::{
     core::{
         blocking,
-        utils::encoding::{
-            url_encode_extended, url_encoded_channel_groups, url_encoded_channels,
-            UrlEncodeExtension,
-        },
+        utils::encoding::{url_encoded_channel_groups, url_encoded_channels},
         Deserializer, PubNubError, Transport, {TransportMethod, TransportRequest},
     },
     dx::{
@@ -245,12 +242,7 @@ impl<T, D> SubscribeRequest<T, D> {
         self.filter_expression
             .as_ref()
             .filter(|e| !e.is_empty())
-            .and_then(|e| {
-                query.insert(
-                    "filter-expr".into(),
-                    url_encode_extended(e.as_bytes(), UrlEncodeExtension::NonChannelPath),
-                )
-            });
+            .and_then(|e| query.insert("filter-expr".into(), e.clone()));
 
         query.insert("heartbeat".into(), self.heartbeat.to_string());
 
