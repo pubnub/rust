@@ -185,17 +185,24 @@ impl CryptoProvider for CryptoModule {
             })?
         };
 
+        let malformed = || PubNubError::Decryption {
+            details: "Decrypted data header is malformed.".into(),
+        };
         let metadata = match header.data_size() {
             Some(size) => {
                 let offset = header.len() - size;
-                Some(data[offset..(offset + size)].to_vec())
+                Some(
+                    data.get(offset..offset + size)
+                        .ok_or_else(malformed)?
+                        .to_vec(),
+                )
             }
             None => None,
         };
 
         cryptor.decrypt(EncryptedData {
             metadata,
-            data: data[header.len()..].to_vec(),
+            data: data.get(header.len()..).ok_or_else(malformed)?.to_vec(),
         })
     }
 }
@@ -299,5 +306,33 @@ mod it_should {
         };
 
         assert!(matches!(err, PubNubError::UnknownCryptor { .. }))
+    }
+
+    #[test]
+    fn not_panic_on_cryptor_data_size_beyond_payload() {
+        let modules = [
+            CryptoModule::new_aes_cbc_module("enigma", true).expect("Module should be created"),
+            CryptoModule::new_legacy_module("enigma", true).expect("Module should be created"),
+        ];
+        let mut payloads: Vec<Vec<u8>> = vec![
+            b"PNED\x01ACRH\x10".to_vec(),
+            b"PNED\x01ACRH\xff\xff\xff".to_vec(),
+            b"PNED\x01\0\0\0\0\x10".to_vec(),
+        ];
+        payloads.push([&b"PNED\x01ACRH\x10"[..], &[0u8; 15]].concat());
+        payloads.push([&b"PNED\x01ACRH\xff\x01\x2c"[..], &[0u8; 299]].concat());
+        payloads.push([&b"PNED\x01ACGM\x0c"[..], &[0u8; 11]].concat());
+
+        for module in &modules {
+            for payload in &payloads {
+                assert!(
+                    matches!(
+                        module.decrypt(payload.clone()),
+                        Err(PubNubError::Decryption { .. })
+                    ),
+                    "{payload:?} should fail with decryption error"
+                );
+            }
+        }
     }
 }
