@@ -87,8 +87,8 @@ impl<T, D> GetStateRequestBuilder<T, D> {
     /// Validator ensure that list of provided data is enough to build valid
     /// set state request instance.
     fn validate(&self) -> Result<(), String> {
-        let groups_len = self.channel_groups.as_ref().map_or_else(|| 0, |v| v.len());
-        let channels_len = self.channels.as_ref().map_or_else(|| 0, |v| v.len());
+        let groups_len = self.channel_groups.as_ref().map_or(0, |v| v.len());
+        let channels_len = self.channels.as_ref().map_or(0, |v| v.len());
 
         builders::validate_configuration(&self.pubnub_client).and_then(|_| {
             if channels_len == groups_len && channels_len == 0 {

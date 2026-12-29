@@ -141,8 +141,8 @@ impl<T, D> RawSubscriptionBuilder<T, D> {
     /// Validator ensure that list of provided data is enough to build valid
     /// subscribe request instance.
     fn validate(&self) -> Result<(), String> {
-        let groups_len = self.channel_groups.as_ref().map_or_else(|| 0, |v| v.len());
-        let channels_len = self.channels.as_ref().map_or_else(|| 0, |v| v.len());
+        let groups_len = self.channel_groups.as_ref().map_or(0, |v| v.len());
+        let channels_len = self.channels.as_ref().map_or(0, |v| v.len());
 
         if channels_len == groups_len && channels_len == 0 {
             Err("Either channels or channel groups should be provided".into())
