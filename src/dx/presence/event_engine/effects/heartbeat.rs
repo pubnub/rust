@@ -34,7 +34,7 @@ pub(super) async fn execute(
     })
     .map_ok_or_else(
         |error| {
-            log::error!("Handshake error: {:?}", error);
+            log::error!("Handshake error: {error}");
 
             // Cancel is possible and no retries should be done.
             (!matches!(error, PubNubError::EffectCanceled))

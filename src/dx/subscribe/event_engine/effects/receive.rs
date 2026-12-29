@@ -38,7 +38,7 @@ pub(crate) async fn execute(
     })
     .map_ok_or_else(
         |error| {
-            log::error!("Receive error: {:?}", error);
+            log::error!("Receive error: {error}");
 
             (!matches!(error, PubNubError::EffectCanceled))
                 .then(|| vec![SubscribeEvent::ReceiveFailure { reason: error }])

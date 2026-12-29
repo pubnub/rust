@@ -1,4 +1,4 @@
-use log::info;
+use log::debug;
 
 use crate::{
     dx::subscribe::{
@@ -14,7 +14,7 @@ pub(super) async fn execute(
     updates: Vec<Update>,
     executor: &Arc<EmitMessagesEffectExecutor>,
 ) -> Vec<SubscribeEvent> {
-    info!("Emit updates: {updates:?}");
+    debug!("Emit {} updates", updates.len());
 
     executor(updates, cursor);
 
