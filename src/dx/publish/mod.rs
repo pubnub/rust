@@ -642,6 +642,17 @@ mod should {
     }
 
     #[test]
+    fn encode_ampersand_in_path() {
+        let result = client()
+            .publish_message("c&d")
+            .channel("a&b")
+            .prepare_context_with_request()
+            .unwrap();
+
+        assert_eq!("/publish///0/a%26b/0/%22c%26d%22", result.data.path);
+    }
+
+    #[test]
     fn test_path_segments_post() {
         let client = client();
         let channel = String::from("channel_name");

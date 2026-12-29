@@ -24,7 +24,9 @@ const USERINFO: &AsciiSet = &PATH
     .add(b'|');
 
 /// `+` sign needed by PubNub API
-const PUBNUB_SET: &AsciiSet = &USERINFO.add(b'+').add(b'%').add(b'!').add(b'$');
+///
+/// `&` separates query parameters, so it should be encoded inside of values.
+const PUBNUB_SET: &AsciiSet = &USERINFO.add(b'+').add(b'%').add(b'!').add(b'$').add(b'&');
 
 /// Additional non-channel path component extension.
 const PUBNUB_NON_CHANNEL_PATH: &AsciiSet = &PUBNUB_SET.add(b',');
@@ -99,4 +101,29 @@ pub(crate) fn url_encoded_channel_groups(channel_groups: &[String]) -> Option<St
         ",",
     )
     .filter(|string| !string.is_empty())
+}
+
+#[cfg(test)]
+mod should {
+    use super::*;
+
+    #[test]
+    fn encode_ampersand() {
+        assert_eq!(url_encode(b"AT&T"), "AT%26T");
+        assert_eq!(
+            url_encode_extended(b"AT&T", UrlEncodeExtension::NonChannelPath),
+            "AT%26T"
+        );
+    }
+
+    #[test]
+    fn encode_every_query_delimiter() {
+        assert_eq!(url_encode(b"&=+#%?"), "%26%3D%2B%23%25%3F");
+    }
+
+    #[test]
+    fn not_encode_unreserved_characters() {
+        let unreserved = "AZaz09-._~";
+        assert_eq!(url_encode(unreserved.as_bytes()), unreserved);
+    }
 }

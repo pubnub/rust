@@ -246,6 +246,30 @@ mod should {
         assert!(result.is_ok());
     }
 
+    #[test]
+    #[cfg(feature = "std")]
+    fn encode_ampersand_in_signature_input() {
+        let signature_key_set = SignatureKeySet {
+            secret_key: "secKey".into(),
+            publish_key: "pubKey".into(),
+            subscribe_key: "subKey".into(),
+        };
+        let request = TransportRequest {
+            path: "/path".into(),
+            query_parameters: HashMap::from([
+                ("meta".into(), "a&b=c".into()),
+                ("uuid".into(), "tom&jerry".into()),
+            ]),
+            method: Get,
+            ..Default::default()
+        };
+
+        assert_eq!(
+            signature_key_set.prepare_signature_v2_input_without_body(&request),
+            "GET\npubKey\n/path\nmeta=a%26b%3Dc&uuid=tom%26jerry\n"
+        );
+    }
+
     #[cfg(feature = "std")]
     #[test]
     fn test_signature() {
