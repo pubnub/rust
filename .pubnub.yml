@@ -1,9 +1,14 @@
 name: rust
-version: 0.10.0
+version: 0.10.1
 schema: 1
 scm: github.com/pubnub/rust
 files: []
 changelog:
+  - date: 2026-12-29
+    version: 0.10.1
+    changes:
+      - type: bug
+        text: "Decrypting a payload shorter than the AES-CBC initialization vector, or with a truncated header, no longer panics or aborts the process. The SDK now returns a decryption error instead."
   - date: 2026-11-19
     version: 0.10.0
     changes:

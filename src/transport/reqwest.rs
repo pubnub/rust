@@ -8,9 +8,40 @@
 //!
 //! Negotiates HTTP/2 when the origin supports it; otherwise uses HTTP/1.1.
 //!
+//! # TLS and post-quantum key exchange
+//!
+//! On non-`wasm32` targets TLS is provided by [`rustls`] (0.23.27 or later)
+//! with the `aws-lc-rs` crypto provider. With the provider defaults the
+//! handshake uses TLS 1.3 and offers the hybrid post-quantum
+//! `X25519MLKEM768` key exchange first. Classical `X25519` (and other ECDHE
+//! groups) and TLS 1.2 remain available as fallbacks for peers that do not
+//! support it. Server certificates are verified against the operating system
+//! trust store.
+//!
+//! The rustls crypto provider is process-wide. When a [`TransportReqwest`] is
+//! created and no provider is installed yet, the SDK installs
+//! `rustls::crypto::aws_lc_rs::default_provider()`. If the application already
+//! installed its own provider (with
+//! `rustls::crypto::CryptoProvider::install_default`), the SDK keeps it. Install
+//! your provider **before** you create the first PubNub client.
+//!
+//! An application-supplied provider can remove the hybrid group. This is the
+//! case for the `ring` provider, for a provider whose `kx_groups` do not
+//! include `X25519MLKEM768` (first), and for TLS version or cipher suite
+//! restrictions that exclude TLS 1.3. These configurations are not supported
+//! for post-quantum key exchange.
+//!
+//! The hybrid `ClientHello` is larger than a classical one (it carries an
+//! ML-KEM key share). Middleboxes (proxies, load balancers, firewalls) that
+//! mishandle large `ClientHello` messages can drop the handshake.
+//!
+//! On `wasm32` targets reqwest uses the browser `fetch` API, and TLS is
+//! negotiated by the browser.
+//!
 //! [`TransportReqwest`]: ./struct.TransportReqwest.html
 //! [`PubNub API`]: https://www.pubnub.com/docs
 //! [`reqwest`]: https://docs.rs/reqwest
+//! [`rustls`]: https://docs.rs/rustls
 //! [`pubnub`]: ../index.html
 //! [`reqwest` feature]: ../index.html#features
 
@@ -139,10 +170,39 @@ impl Transport for TransportReqwest {
     }
 }
 
+/// Install the `aws-lc-rs` rustls crypto provider as the process-wide default
+/// if no provider is installed yet.
+///
+/// reqwest is built without a bundled provider (`*-no-provider` feature), so a
+/// process-wide default has to exist before a client is built. A provider that
+/// the application installed earlier is kept as is.
+///
+/// Thread-safe: rustls stores the default provider in a once-cell, so when
+/// several threads race, one installation wins and the others get an `Err`,
+/// which is ignored.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn install_default_crypto_provider() {
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        // `Err` means that another provider was installed concurrently.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    }
+}
+
+/// On `wasm32` reqwest uses the browser `fetch` API and has no rustls.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn install_default_crypto_provider() {}
+
+/// Create a default async [`reqwest::Client`] after the crypto provider is
+/// installed.
+fn default_reqwest_client() -> reqwest::Client {
+    install_default_crypto_provider();
+    reqwest::Client::default()
+}
+
 impl Default for TransportReqwest {
     fn default() -> Self {
         Self {
-            reqwest_client: reqwest::Client::default(),
+            reqwest_client: default_reqwest_client(),
             hostname: PUBNUB_DEFAULT_BASE_URL.into(),
         }
     }
@@ -156,6 +216,8 @@ impl TransportReqwest {
     ///
     /// It provides a default [`reqwest`] client using
     /// [`reqwest::Client::default()`] and a default hostname of `https://ps.pndsn.com`.
+    /// TLS uses rustls with the `aws-lc-rs` provider, see the
+    /// [module documentation](self) for details.
     ///
     /// # Example
     /// ```
@@ -375,7 +437,10 @@ pub mod blocking {
             boxed::Box,
             string::{String, ToString},
         },
-        transport::reqwest::{create_result, extract_headers, prepare_headers, prepare_url},
+        transport::reqwest::{
+            create_result, extract_headers, install_default_crypto_provider, prepare_headers,
+            prepare_url,
+        },
         PubNubClientBuilder,
     };
     use log::{debug, info};
@@ -431,7 +496,7 @@ pub mod blocking {
 
             #[cfg(feature = "std")]
             if timeout.gt(&0) {
-                builder = builder.timeout(core::time::Duration::from_micros(timeout))
+                builder = builder.timeout(core::time::Duration::from_secs(timeout));
             }
 
             #[cfg(not(feature = "std"))]
@@ -469,10 +534,17 @@ pub mod blocking {
         }
     }
 
+    /// Create a default blocking [`reqwest::blocking::Client`] after the crypto
+    /// provider is installed.
+    fn default_reqwest_client() -> reqwest::blocking::Client {
+        install_default_crypto_provider();
+        reqwest::blocking::Client::default()
+    }
+
     impl Default for TransportReqwest {
         fn default() -> Self {
             Self {
-                reqwest_client: reqwest::blocking::Client::default(),
+                reqwest_client: default_reqwest_client(),
                 hostname: PUBNUB_DEFAULT_BASE_URL.into(),
             }
         }
@@ -487,6 +559,8 @@ pub mod blocking {
         ///
         /// It provides a default [`reqwest`] client using
         /// [`reqwest::Client::default()`] and a default hostname of `https://ps.pndsn.com`.
+        /// TLS uses rustls with the `aws-lc-rs` provider, see the
+        /// [`reqwest` module documentation](super) for details.
         ///
         /// # Example
         /// ```
@@ -630,7 +704,7 @@ pub mod blocking {
 
             tokio::task::spawn_blocking(move || {
                 let transport = TransportReqwest {
-                    reqwest_client: reqwest::blocking::Client::default(),
+                    reqwest_client: default_reqwest_client(),
                     hostname: server.uri(),
                 };
 
@@ -668,7 +742,7 @@ pub mod blocking {
 
             tokio::task::spawn_blocking(move || {
                 let transport = TransportReqwest {
-                    reqwest_client: reqwest::blocking::Client::default(),
+                    reqwest_client: default_reqwest_client(),
                     hostname: server.uri(),
                 };
 
@@ -717,7 +791,7 @@ mod should {
             .await;
 
         let transport = TransportReqwest {
-            reqwest_client: reqwest::Client::default(),
+            reqwest_client: default_reqwest_client(),
             hostname: server.uri(),
         };
 
@@ -769,7 +843,7 @@ mod should {
             .await;
 
         let transport = TransportReqwest {
-            reqwest_client: reqwest::Client::default(),
+            reqwest_client: default_reqwest_client(),
             hostname: server.uri(),
         };
 
@@ -803,7 +877,7 @@ mod should {
             .await;
 
         let transport = TransportReqwest {
-            reqwest_client: reqwest::Client::default(),
+            reqwest_client: default_reqwest_client(),
             hostname: server.uri(),
         };
 
@@ -830,5 +904,34 @@ mod should {
         };
 
         assert!(transport.send(request).await.is_err());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn install_aws_lc_rs_provider_with_hybrid_key_exchange_first() {
+        let _transport = TransportReqwest::default();
+
+        let provider = rustls::crypto::CryptoProvider::get_default()
+            .expect("TransportReqwest::default() should install a rustls crypto provider");
+        let groups: Vec<_> = provider.kx_groups.iter().map(|g| g.name()).collect();
+
+        assert_eq!(
+            groups.first(),
+            Some(&rustls::NamedGroup::X25519MLKEM768),
+            "X25519MLKEM768 should be the preferred key exchange group, got {groups:?}"
+        );
+        assert!(
+            groups.contains(&rustls::NamedGroup::X25519),
+            "classical X25519 fallback should be available, got {groups:?}"
+        );
+
+        // Second call keeps the already installed provider and does not panic.
+        install_default_crypto_provider();
+        assert!(core::ptr::eq(
+            provider.as_ref(),
+            rustls::crypto::CryptoProvider::get_default()
+                .unwrap()
+                .as_ref()
+        ));
     }
 }

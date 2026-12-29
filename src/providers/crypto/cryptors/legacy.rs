@@ -84,12 +84,13 @@ impl LegacyCryptor {
 
     fn estimated_dec_buffer_size(&self, source: &[u8]) -> usize {
         // Subtract size of random initialization vector (if used).
-        source.len()
-            - if self.use_random_iv {
-                AES_BLOCK_SIZE
-            } else {
-                0
-            }
+        // Saturating subtraction protects from underflow on payloads which are
+        // shorter than initialization vector.
+        source.len().saturating_sub(if self.use_random_iv {
+            AES_BLOCK_SIZE
+        } else {
+            0
+        })
     }
 
     fn sha256_hex(data: Vec<u8>) -> Vec<u8> {
@@ -147,7 +148,6 @@ impl Cryptor for LegacyCryptor {
     }
 
     fn decrypt(&self, data: EncryptedData) -> Result<Vec<u8>, PubNubError> {
-        let mut buffer = vec![0u8; self.estimated_dec_buffer_size(&data.data)];
         let data_offset = if self.use_random_iv {
             AES_BLOCK_SIZE
         } else {
@@ -181,6 +181,8 @@ impl Cryptor for LegacyCryptor {
             });
         }
 
+        // Allocate output buffer only after payload length has been validated.
+        let mut buffer = vec![0u8; self.estimated_dec_buffer_size(&data.data)];
         let result = Decryptor::new(self.cipher_key.as_slice().into(), iv.as_slice().into())
             .decrypt_padded_b2b_mut::<Pkcs7>(data_slice, buffer.as_mut())
             .map_err(|err| PubNubError::Decryption {
@@ -298,5 +300,48 @@ mod it_should {
             .expect("Data should be decrypted");
         assert_eq!(decrypted1, "\"Hello there 🙃\"".as_bytes());
         assert_eq!(decrypted1, decrypted2);
+    }
+
+    #[test]
+    fn not_panic_on_payload_shorter_than_random_iv() {
+        let cryptor = LegacyCryptor::new("enigma", true).expect("Cryptor should be created");
+
+        for len in 0..=AES_BLOCK_SIZE {
+            let result = cryptor.decrypt(EncryptedData {
+                metadata: None,
+                data: vec![0x41; len],
+            });
+
+            assert!(
+                matches!(result, Err(PubNubError::Decryption { .. })),
+                "payload of {len} bytes should fail with decryption error"
+            );
+        }
+    }
+
+    #[test]
+    fn not_panic_on_short_payload_with_constant_iv() {
+        let cryptor = LegacyCryptor::new("enigma", false).expect("Cryptor should be created");
+
+        for len in 0..AES_BLOCK_SIZE {
+            let result = cryptor.decrypt(EncryptedData {
+                metadata: None,
+                data: vec![0x41; len],
+            });
+
+            assert!(
+                matches!(result, Err(PubNubError::Decryption { .. })),
+                "payload of {len} bytes should fail with decryption error"
+            );
+        }
+    }
+
+    #[test]
+    fn estimate_decryption_buffer_without_underflow() {
+        let cryptor = LegacyCryptor::new("enigma", true).expect("Cryptor should be created");
+
+        assert_eq!(cryptor.estimated_dec_buffer_size(&[]), 0);
+        assert_eq!(cryptor.estimated_dec_buffer_size(&[0x41]), 0);
+        assert_eq!(cryptor.estimated_dec_buffer_size(&[0x41; 32]), 16);
     }
 }
