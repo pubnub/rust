@@ -9,7 +9,7 @@ use aes_gcm::{
 use sha2::{Digest, Sha256};
 
 use crate::{
-    core::{Cryptor, EncryptedData, PubNubError},
+    core::{utils::redact::Redacted, Cryptor, EncryptedData, PubNubError},
     lib::alloc::vec::Vec,
 };
 
@@ -28,7 +28,7 @@ const GCM_TAG_SIZE: usize = 16;
 #[derive(Debug)]
 pub(crate) struct AesGcmCryptor {
     /// SHA-256 digest of the caller-supplied cipher key.
-    cipher_key: Vec<u8>,
+    cipher_key: Redacted<Vec<u8>>,
 }
 
 impl AesGcmCryptor {
@@ -48,7 +48,7 @@ impl AesGcmCryptor {
         }
 
         Ok(Self {
-            cipher_key: sha256(cipher_key),
+            cipher_key: Redacted::new(sha256(cipher_key)),
         })
     }
 }
@@ -155,6 +155,13 @@ mod it_should {
     ];
 
     const HELLO_PAYLOAD: &str = KNOWN_CIPHERTEXTS[0].payload;
+
+    #[test]
+    fn hide_cipher_key_in_debug_output() {
+        let cryptor = AesGcmCryptor::new("enigma").expect("cryptor");
+
+        assert_eq!(format!("{cryptor:?}"), "AesGcmCryptor { cipher_key: *** }");
+    }
 
     #[test]
     fn not_create_cryptor_with_empty_cipher_key() {

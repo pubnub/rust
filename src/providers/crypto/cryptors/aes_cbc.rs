@@ -7,7 +7,7 @@ use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyIvI
 use sha2::{Digest, Sha256};
 
 use crate::{
-    core::{Cryptor, EncryptedData, PubNubError},
+    core::{utils::redact::Redacted, Cryptor, EncryptedData, PubNubError},
     lib::alloc::{format, string::ToString, vec, vec::Vec},
 };
 
@@ -25,7 +25,7 @@ const AES_BLOCK_SIZE: usize = 16;
 #[derive(Debug)]
 pub struct AesCbcCryptor {
     /// Key for data _encryption_ / _decryption_.
-    cipher_key: Vec<u8>,
+    cipher_key: Redacted<Vec<u8>>,
 }
 
 impl AesCbcCryptor {
@@ -43,7 +43,7 @@ impl AesCbcCryptor {
         }
 
         Ok(Self {
-            cipher_key: Self::sha256(cipher_key),
+            cipher_key: Redacted::new(Self::sha256(cipher_key)),
         })
     }
 
@@ -144,6 +144,13 @@ mod it_should {
             cryptor.initialization_vector(),
             cryptor.initialization_vector()
         );
+    }
+
+    #[test]
+    fn hide_cipher_key_in_debug_output() {
+        let cryptor = AesCbcCryptor::new("enigma").expect("cryptor");
+
+        assert_eq!(format!("{cryptor:?}"), "AesCbcCryptor { cipher_key: *** }");
     }
 
     #[test]

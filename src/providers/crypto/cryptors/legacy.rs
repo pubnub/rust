@@ -7,7 +7,7 @@ use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyIvI
 use sha2::{Digest, Sha256};
 
 use crate::{
-    core::{Cryptor, EncryptedData, PubNubError},
+    core::{utils::redact::Redacted, Cryptor, EncryptedData, PubNubError},
     lib::alloc::{
         format,
         string::{String, ToString},
@@ -38,7 +38,7 @@ pub struct LegacyCryptor {
     use_random_iv: bool,
 
     /// Key for data encryption / decryption
-    cipher_key: Vec<u8>,
+    cipher_key: Redacted<Vec<u8>>,
 }
 
 impl LegacyCryptor {
@@ -57,7 +57,7 @@ impl LegacyCryptor {
 
         Ok(Self {
             use_random_iv,
-            cipher_key: Self::sha256_hex(cipher_key),
+            cipher_key: Redacted::new(Self::sha256_hex(cipher_key)),
         })
     }
 
@@ -219,6 +219,16 @@ mod it_should {
         assert_ne!(
             cryptor.initialization_vector(),
             cryptor.initialization_vector()
+        );
+    }
+
+    #[test]
+    fn hide_cipher_key_in_debug_output() {
+        let cryptor = LegacyCryptor::new("enigma", true).expect("cryptor");
+
+        assert_eq!(
+            format!("{cryptor:?}"),
+            "LegacyCryptor { use_random_iv: true, cipher_key: *** }"
         );
     }
 

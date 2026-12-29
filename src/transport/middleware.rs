@@ -12,17 +12,17 @@ use crate::{
 };
 use crate::{
     core::{
-        utils::metadata::{PKG_VERSION, RUSTC_VERSION, SDK_ID, TARGET},
+        utils::{
+            metadata::{PKG_VERSION, RUSTC_VERSION, SDK_ID, TARGET},
+            redact::{PartlyRedacted, Redacted},
+        },
         PubNubError, Transport, TransportRequest, TransportResponse,
     },
-    lib::{
-        alloc::{
-            boxed::Box,
-            format,
-            string::{String, ToString},
-            sync::Arc,
-        },
-        core::ops::Deref,
+    lib::alloc::{
+        boxed::Box,
+        format,
+        string::{String, ToString},
+        sync::Arc,
     },
 };
 #[cfg(feature = "std")]
@@ -55,8 +55,8 @@ pub struct PubNubMiddleware<T> {
     pub(crate) transport: T,
     pub(crate) instance_id: Arc<Option<String>>,
     pub(crate) user_id: Arc<String>,
-    pub(crate) auth_key: Option<Arc<String>>,
-    pub(crate) auth_token: Arc<spin::RwLock<String>>,
+    pub(crate) auth_key: Option<Arc<Redacted<String>>>,
+    pub(crate) auth_token: Arc<spin::RwLock<PartlyRedacted>>,
     #[cfg_attr(not(feature = "std"), allow(dead_code))]
     pub(crate) signature_keys: Option<SignatureKeySet>,
 }
@@ -64,7 +64,7 @@ pub struct PubNubMiddleware<T> {
 #[derive(Debug)]
 #[cfg_attr(not(feature = "std"), allow(dead_code))]
 pub(crate) struct SignatureKeySet {
-    pub(crate) secret_key: String,
+    pub(crate) secret_key: PartlyRedacted,
     pub(crate) publish_key: String,
     pub(crate) subscribe_key: String,
 }
@@ -140,9 +140,10 @@ impl<T> PubNubMiddleware<T> {
         // Adding access token or authorization key.
         if !self.auth_token.read().is_empty() {
             req.query_parameters
-                .insert("auth".into(), self.auth_token.read().deref().into());
+                .insert("auth".into(), self.auth_token.read().to_string());
         } else if let Some(auth_key) = self.auth_key.as_deref() {
-            req.query_parameters.insert("auth".into(), auth_key.into());
+            req.query_parameters
+                .insert("auth".into(), auth_key.to_string());
         }
 
         #[cfg(feature = "std")]
@@ -196,7 +197,6 @@ mod should {
     use crate::core::TransportResponse;
     #[cfg(feature = "std")]
     use crate::{core::TransportMethod::Get, lib::collections::HashMap};
-    use spin::rwlock::RwLock;
 
     #[tokio::test]
     async fn include_pubnub_metadata() {
@@ -237,7 +237,7 @@ mod should {
             instance_id: Arc::new(Some(String::from("instance_id"))),
             user_id: String::from("user_id").into(),
             signature_keys: None,
-            auth_token: Arc::new(RwLock::new(String::new())),
+            auth_token: Default::default(),
             auth_key: None,
         };
 
@@ -250,7 +250,7 @@ mod should {
     #[test]
     fn test_signature() {
         let signature_key_set = SignatureKeySet {
-            secret_key: "secKey".into(),
+            secret_key: PartlyRedacted::new("secKey"),
             publish_key: "pubKey".into(),
             subscribe_key: "".into(),
         };
@@ -304,7 +304,7 @@ mod should {
             instance_id: Some(String::from("instance_id")).into(),
             user_id: "user_id".to_string().into(),
             signature_keys: None,
-            auth_token: Arc::new(RwLock::new(String::new())),
+            auth_token: Default::default(),
             auth_key: None,
         };
 

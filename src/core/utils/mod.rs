@@ -14,6 +14,7 @@ pub mod encoding;
 pub mod headers;
 
 pub mod metadata;
+pub(crate) mod redact;
 
 #[cfg(any(feature = "access", feature = "parse_token"))]
 pub(crate) mod permission_bits;

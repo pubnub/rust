@@ -39,7 +39,10 @@ use crate::{
 };
 
 use crate::{
-    core::{CryptoProvider, PubNubEntity, PubNubError},
+    core::{
+        utils::redact::{PartlyRedacted, Redacted},
+        CryptoProvider, PubNubEntity, PubNubError,
+    },
     lib::{
         alloc::{
             borrow::ToOwned,
@@ -51,6 +54,7 @@ use crate::{
         collections::HashMap,
         core::{
             cmp::max,
+            fmt::{self, Debug, Formatter},
             ops::{Deref, DerefMut},
         },
     },
@@ -327,9 +331,9 @@ pub struct PubNubClientRef<T, D> {
     #[builder(
         setter(custom),
         field(vis = "pub(crate)"),
-        default = "Arc::new(spin::RwLock::new(String::new()))"
+        default = "Default::default()"
     )]
-    pub(crate) auth_token: Arc<RwLock<String>>,
+    pub(crate) auth_token: Arc<RwLock<PartlyRedacted>>,
 
     /// Real-time data filtering expression.
     #[cfg(feature = "subscribe")]
@@ -845,7 +849,7 @@ impl<T, D> PubNubClientInstance<T, D> {
         S: Into<String>,
     {
         let mut token = self.auth_token.write();
-        *token = access_token.into();
+        *token = PartlyRedacted::new(access_token);
     }
 
     /// Retrieve currently used authentication token.
@@ -873,7 +877,7 @@ impl<T, D> PubNubClientInstance<T, D> {
     /// # }
     /// ```
     pub fn get_token(&self) -> Option<String> {
-        let token = self.auth_token.read().deref().clone();
+        let token = self.auth_token.read().to_string();
         (!token.is_empty()).then_some(token)
     }
 }
@@ -920,7 +924,7 @@ impl<T, D> PubNubClientConfigBuilder<T, D> {
         S: Into<String>,
     {
         if let Some(configuration) = self.config.as_mut() {
-            configuration.auth_key = Some(Arc::new(auth_key.into()));
+            configuration.auth_key = Some(Arc::new(Redacted::new(auth_key.into())));
         }
 
         self
@@ -1048,7 +1052,7 @@ impl<T, D> PubNubClientConfigBuilder<T, D> {
                 details: err.to_string(),
             })
             .and_then(|pre_build| {
-                let token = Arc::new(RwLock::new(String::new()));
+                let token: Arc<RwLock<PartlyRedacted>> = Default::default();
                 #[cfg(all(feature = "subscribe", feature = "std"))]
                 let subscription = Arc::new(RwLock::new(None));
                 #[cfg(all(feature = "presence", feature = "std"))]
@@ -1214,13 +1218,13 @@ pub struct PubNubConfig {
     pub(crate) publish_key: Option<String>,
 
     /// Secret key
-    pub(crate) secret_key: Option<String>,
+    pub(crate) secret_key: Option<PartlyRedacted>,
 
     /// User ID
     pub(crate) user_id: Arc<String>,
 
     /// Authorization key
-    pub(crate) auth_key: Option<Arc<String>>,
+    pub(crate) auth_key: Option<Arc<Redacted<String>>>,
 
     /// Transport configuration.
     ///
@@ -1914,7 +1918,7 @@ where
         U: Into<String>,
     {
         let publish_key = self.keyset.publish_key.map(|k| k.into());
-        let secret_key = self.keyset.secret_key.map(|k| k.into());
+        let secret_key = self.keyset.secret_key.map(PartlyRedacted::new);
 
         PubNubClientConfigBuilder {
             transport: Some(self.transport),
@@ -1953,7 +1957,7 @@ where
 ///    secret_key: Some("sec-c-abc123"),
 /// };
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Keyset<S>
 where
     S: Into<String>,
@@ -1966,6 +1970,21 @@ where
 
     /// Secret key
     pub secret_key: Option<S>,
+}
+
+impl<S> Debug for Keyset<S>
+where
+    S: Into<String> + Debug,
+{
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let secret_key = self.secret_key.as_ref().map(PartlyRedacted::from_debug);
+
+        f.debug_struct("Keyset")
+            .field("subscribe_key", &self.subscribe_key)
+            .field("publish_key", &self.publish_key)
+            .field("secret_key", &secret_key)
+            .finish()
+    }
 }
 
 #[cfg(test)]
@@ -2009,12 +2028,97 @@ mod should {
         );
     }
 
+    const SECRET_KEY: &str = "sec-c-YTxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
+    const TOKEN: &str = "p0F2AkF0xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
+
+    fn keyset() -> Keyset<&'static str> {
+        Keyset {
+            subscribe_key: "sub-c-abc123",
+            publish_key: Some("pub-c-abc123"),
+            secret_key: Some(SECRET_KEY),
+        }
+    }
+
+    #[derive(Debug, Default)]
+    struct DebugTransport;
+
+    #[async_trait::async_trait]
+    impl crate::core::Transport for DebugTransport {
+        async fn send(&self, _: TransportRequest) -> Result<TransportResponse, PubNubError> {
+            Ok(TransportResponse::default())
+        }
+    }
+
+    #[test]
+    fn hide_secret_key_in_keyset_debug_output() {
+        assert_eq!(
+            format!("{:?}", keyset()),
+            "Keyset { subscribe_key: \"sub-c-abc123\", publish_key: Some(\"pub-c-abc123\"), \
+             secret_key: Some(sec-c-YT… (len=54)) }"
+        );
+        assert!(format!(
+            "{:?}",
+            Keyset {
+                secret_key: None,
+                ..keyset()
+            }
+        )
+        .contains("secret_key: None"));
+    }
+
+    #[test]
+    fn hide_secret_key_in_builder_debug_output() {
+        let builder = PubNubClientBuilder::with_transport(DebugTransport).with_keyset(keyset());
+        let output = format!("{builder:?}");
+
+        assert!(!output.contains(SECRET_KEY), "{output}");
+        assert!(output.contains("sec-c-YT… (len=54)"), "{output}");
+    }
+
+    #[test]
+    fn hide_credentials_in_client_debug_output() {
+        let client = PubNubClientBuilder::with_transport(DebugTransport)
+            .with_keyset(keyset())
+            .with_user_id("user")
+            .with_auth_key("my-auth-key")
+            .build()
+            .unwrap();
+        client.set_token(TOKEN);
+
+        for output in [format!("{client:?}"), format!("{client:#?}")] {
+            for credential in [SECRET_KEY, "my-auth-key", TOKEN] {
+                assert!(!output.contains(credential), "{output}");
+            }
+            // Configuration and request signature key set.
+            assert_eq!(output.matches("sec-c-YT… (len=54)").count(), 2, "{output}");
+            assert!(output.contains("p0F2AkF0… (len=39)"), "{output}");
+            assert!(output.contains("sub-c-abc123"), "{output}");
+        }
+        assert_eq!(client.get_token().as_deref(), Some(TOKEN));
+    }
+
+    #[cfg(feature = "crypto")]
+    #[test]
+    fn hide_cipher_key_in_client_debug_output() {
+        let cryptor = crate::providers::crypto::CryptoModule::new_aes_cbc_module("enigma", true);
+        let client = PubNubClientBuilder::with_transport(DebugTransport)
+            .with_keyset(keyset())
+            .with_user_id("user")
+            .with_cryptor(cryptor.unwrap())
+            .build()
+            .unwrap();
+        let output = format!("{client:?}");
+
+        // AES-CBC, legacy and AES-GCM cryptors.
+        assert_eq!(output.matches("cipher_key: ***").count(), 3, "{output}");
+    }
+
     #[test]
     fn publish_key_is_required_if_secret_is_set() {
         let config = PubNubConfig {
             publish_key: None,
             subscribe_key: "sub_key".into(),
-            secret_key: Some("sec_key".into()),
+            secret_key: Some(PartlyRedacted::new("sec_key")),
             user_id: Arc::new("".into()),
             auth_key: None,
 
