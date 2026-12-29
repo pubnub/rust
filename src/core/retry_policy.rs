@@ -207,7 +207,8 @@ impl RequestRetryConfiguration {
     /// # Arguments
     ///
     /// * `path` - Optional path of the failed request.
-    /// * `attempt` - The attempt count of the request.
+    /// * `attempt` - The number of retries which has been already done (`0` for
+    ///   the first retry).
     /// * `error` - An optional `PubNubError` representing the error response.
     ///   If `None`, the request cannot be retried.
     ///
@@ -242,7 +243,11 @@ impl RequestRetryConfiguration {
                         min_delay,
                         max_delay,
                         ..
-                    } => Some((*min_delay * 2_u64.pow((*attempt - 1) as u32)).min(*max_delay)),
+                    } => Some(
+                        min_delay
+                            .saturating_mul(2_u64.saturating_pow(u32::from(*attempt)))
+                            .min(*max_delay),
+                    ),
                 },
                 _ => None,
             })
@@ -608,7 +613,7 @@ mod should {
             assert!(is_equal_with_accuracy(
                 policy.retry_delay(
                     None,
-                    &1,
+                    &0,
                     Some(&PubNubError::general_api_error(
                         "test",
                         None,
@@ -621,14 +626,14 @@ mod should {
             assert!(is_equal_with_accuracy(
                 policy.retry_delay(
                     None,
-                    &2,
+                    &1,
                     Some(&PubNubError::general_api_error(
                         "test",
                         None,
                         Some(Box::new(server_error_response()))
                     ))
                 ),
-                Some(expected_delay * 2_u64.pow(2 - 1))
+                Some(expected_delay * 2)
             ));
         }
 
@@ -652,7 +657,7 @@ mod should {
                         Some(Box::new(server_error_response()))
                     ))
                 ),
-                Some(expected_delay * 2_u64.pow(2 - 1))
+                Some(expected_delay * 2_u64.pow(2))
             ));
 
             assert_eq!(
@@ -683,7 +688,7 @@ mod should {
             assert!(is_equal_with_accuracy(
                 policy.retry_delay(
                     None,
-                    &1,
+                    &0,
                     Some(&PubNubError::general_api_error(
                         "test",
                         None,
@@ -725,6 +730,46 @@ mod should {
                         "test",
                         None,
                         Some(Box::new(too_many_requests_error_response()))
+                    ))
+                ),
+                Some(150)
+            ));
+        }
+
+        #[test]
+        fn double_delay_from_min_delay_for_each_attempt() {
+            let policy = RequestRetryConfiguration::default_exponential();
+            let error = PubNubError::general_api_error(
+                "test",
+                None,
+                Some(Box::new(server_error_response())),
+            );
+
+            for (attempt, expected_delay) in [2, 4, 8, 16, 32, 64].into_iter().enumerate() {
+                assert!(is_equal_with_accuracy(
+                    policy.retry_delay(None, &(attempt as u8), Some(&error)),
+                    Some(expected_delay)
+                ));
+            }
+        }
+
+        #[test]
+        fn return_max_delay_when_exponent_is_too_large() {
+            let policy = RequestRetryConfiguration::Exponential {
+                min_delay: 2,
+                max_delay: 150,
+                max_retry: u8::MAX,
+                excluded_endpoints: None,
+            };
+
+            assert!(is_equal_with_accuracy(
+                policy.retry_delay(
+                    None,
+                    &200,
+                    Some(&PubNubError::general_api_error(
+                        "test",
+                        None,
+                        Some(Box::new(server_error_response()))
                     ))
                 ),
                 Some(150)
