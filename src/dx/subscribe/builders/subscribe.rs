@@ -372,4 +372,66 @@ mod should {
 
         assert!(matches!(result, Err(PubNubError::EffectCanceled)));
     }
+
+    #[test_case::test_case(2, 3, true ; "until request succeeds")]
+    #[test_case::test_case(usize::MAX, 3, false ; "until retries limit is reached")]
+    #[tokio::test]
+    async fn retry_after_network_errors(failures: usize, expected_requests: usize, succeeds: bool) {
+        use crate::{
+            lib::{
+                alloc::sync::Arc,
+                core::sync::atomic::{AtomicUsize, Ordering},
+            },
+            RequestRetryConfiguration,
+        };
+
+        struct MockTransport {
+            failures: usize,
+            requests: Arc<AtomicUsize>,
+        }
+
+        #[async_trait::async_trait]
+        impl Transport for MockTransport {
+            async fn send(&self, _req: TransportRequest) -> Result<TransportResponse, PubNubError> {
+                if self.requests.fetch_add(1, Ordering::SeqCst) < self.failures {
+                    return Err(PubNubError::Transport {
+                        details: "Connection reset".into(),
+                        response: None,
+                    });
+                }
+
+                Ok(TransportResponse {
+                    status: 200,
+                    body: Some(br#"{"t":{"t":"15628652479932717","r":4},"m":[]}"#.to_vec()),
+                    ..Default::default()
+                })
+            }
+        }
+
+        let requests = Arc::new(AtomicUsize::new(0));
+        let result = PubNubClientBuilder::with_transport(MockTransport {
+            failures,
+            requests: requests.clone(),
+        })
+        .with_keyset(crate::Keyset {
+            subscribe_key: "test",
+            publish_key: Some("test"),
+            secret_key: None,
+        })
+        .with_user_id("test")
+        .with_retry_configuration(RequestRetryConfiguration::Linear {
+            delay: 0,
+            max_retry: 2,
+            excluded_endpoints: None,
+        })
+        .build()
+        .unwrap()
+        .subscribe_request()
+        .channels(vec!["test".into()])
+        .execute()
+        .await;
+
+        assert_eq!(result.is_ok(), succeeds, "{result:?}");
+        assert_eq!(requests.load(Ordering::SeqCst), expected_requests);
+    }
 }

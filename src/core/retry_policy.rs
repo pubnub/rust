@@ -189,20 +189,36 @@ impl RequestRetryConfiguration {
             return false;
         }
 
-        error
-            .and_then(|e| e.transport_response())
-            .map(|response| matches!(response.status, 429 | 500..=599))
-            .unwrap_or(false)
+        error.is_some_and(Self::is_retriable_error)
+    }
+
+    /// Check whether request failed because of an issue which can be temporary.
+    ///
+    /// # Arguments
+    ///
+    /// * `error` - A `PubNubError` with which request failed.
+    ///
+    /// # Returns
+    ///
+    /// `true` if there was no complete response from the service (connection
+    /// failure, reset or timeout), or service responded with 429 or 5xx status
+    /// code.
+    fn is_retriable_error(error: &PubNubError) -> bool {
+        match (error, error.transport_response()) {
+            (PubNubError::Transport { .. }, None) => true,
+            // Connection has been lost while response body was loading.
+            (PubNubError::Transport { .. }, Some(response)) if response.status < 400 => true,
+            (_, Some(response)) => matches!(response.status, 429 | 500..=599),
+            _ => false,
+        }
     }
 
     /// Calculate the delay before retrying a request.
     ///
     /// If the request can be retried based on the given attempt count and
-    /// error, the delay is calculated based on the error response status code.
-    /// - If the status code is 429 (Too Many Requests), the delay is determined
-    ///   by the `retry-after` header in the response, if present.
-    /// - If the status code is in the range 500-599 (Server Error), the delay
-    ///   is calculated based on the configured retry strategy.
+    /// error, the delay is calculated based on the configured retry strategy.
+    /// For the 429 (Too Many Requests) status code, the delay from the
+    /// `retry-after` response header is used instead, if present.
     ///
     /// # Arguments
     ///
@@ -226,33 +242,27 @@ impl RequestRetryConfiguration {
             return None;
         }
 
-        error
+        // Respect service requested delay.
+        let requested_delay = error
             .and_then(|err| err.transport_response())
-            .map(|response| match response.status {
-                // Respect service requested delay.
-                429 if response.headers.contains_key("retry-after") => {
-                    (!matches!(self, Self::None))
-                        .then(|| response.headers.get("retry-after"))
-                        .flatten()
-                        .and_then(|value| value.parse::<u64>().ok())
-                }
-                500..=599 => match self {
-                    Self::None => None,
-                    Self::Linear { delay, .. } => Some(*delay),
-                    Self::Exponential {
-                        min_delay,
-                        max_delay,
-                        ..
-                    } => Some(
-                        min_delay
-                            .saturating_mul(2_u64.saturating_pow(u32::from(*attempt)))
-                            .min(*max_delay),
-                    ),
-                },
-                _ => None,
-            })
-            .map(Self::delay_in_microseconds)
-            .unwrap_or(None)
+            .filter(|response| response.status == 429)
+            .and_then(|response| response.headers.get("retry-after")?.parse::<u64>().ok());
+
+        Self::delay_in_microseconds(
+            requested_delay.or(match self {
+                Self::None => None,
+                Self::Linear { delay, .. } => Some(*delay),
+                Self::Exponential {
+                    min_delay,
+                    max_delay,
+                    ..
+                } => Some(
+                    min_delay
+                        .saturating_mul(2_u64.saturating_pow(u32::from(*attempt)))
+                        .min(*max_delay),
+                ),
+            }),
+        )
     }
 
     /// Check whether failed endpoint has been excluded or not.
@@ -398,6 +408,76 @@ mod should {
     fn create_none_by_default() {
         let policy: RequestRetryConfiguration = Default::default();
         assert!(matches!(policy, RequestRetryConfiguration::None));
+    }
+
+    fn network_error(status: Option<u16>) -> PubNubError {
+        PubNubError::Transport {
+            details: "test".into(),
+            response: status.map(|status| {
+                Box::new(TransportResponse {
+                    status,
+                    ..Default::default()
+                })
+            }),
+        }
+    }
+
+    #[test]
+    fn retry_network_errors() {
+        let policy = RequestRetryConfiguration::default_exponential();
+
+        // Connection failed before response and in the middle of the response.
+        for error in [network_error(None), network_error(Some(200))] {
+            assert!(is_equal_with_accuracy(
+                policy.retry_delay(None, &0, Some(&error)),
+                Some(2)
+            ));
+            assert_eq!(policy.retry_delay(None, &6, Some(&error)), None);
+            assert_eq!(
+                RequestRetryConfiguration::None.retry_delay(None, &0, Some(&error)),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn not_retry_permanent_errors() {
+        let policy = RequestRetryConfiguration::default_linear();
+
+        for error in [network_error(Some(403)), PubNubError::EffectCanceled] {
+            assert_eq!(policy.retry_delay(None, &0, Some(&error)), None);
+        }
+    }
+
+    #[test]
+    fn not_retry_network_errors_for_excluded_endpoints() {
+        let policy = RequestRetryConfiguration::Linear {
+            delay: 2,
+            max_retry: 5,
+            excluded_endpoints: Some(crate::lib::alloc::vec![Endpoint::MessageSend]),
+        };
+        let delay =
+            |path: &str| policy.retry_delay(Some(path.into()), &0, Some(&network_error(None)));
+
+        assert_eq!(delay("/publish/pub/sub/0/ch/0/1"), None);
+        assert!(delay("/v2/subscribe/sub/ch/0").is_some());
+    }
+
+    #[test]
+    fn use_policy_delay_when_service_does_not_request_delay() {
+        let error = PubNubError::general_api_error(
+            "test",
+            None,
+            Some(Box::new(TransportResponse {
+                status: 429,
+                ..Default::default()
+            })),
+        );
+
+        assert!(is_equal_with_accuracy(
+            RequestRetryConfiguration::default_linear().retry_delay(None, &0, Some(&error)),
+            Some(2)
+        ));
     }
 
     mod none_policy {
