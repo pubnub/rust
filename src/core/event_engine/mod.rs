@@ -35,7 +35,7 @@ pub(crate) use transition::Transition;
 pub(crate) mod transition;
 
 #[doc(inline)]
-pub(crate) use cancel::CancellationTask;
+pub(crate) use cancel::{CancellationSource, CancellationTask};
 pub(crate) mod cancel;
 
 /// State machine's event engine.

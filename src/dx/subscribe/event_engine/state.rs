@@ -554,10 +554,8 @@ mod should {
         let emit_status: Arc<EmitStatusEffectExecutor> = Arc::new(|_| {});
         let emit_message: Arc<EmitMessagesEffectExecutor> = Arc::new(|_, _| {});
 
-        let (tx, _) = async_channel::bounded(1);
-
         EventEngine::new(
-            SubscribeEffectHandler::new(call, emit_status, emit_message, tx),
+            SubscribeEffectHandler::new(call, emit_status, emit_message),
             start_state,
             RuntimeTokio,
         )

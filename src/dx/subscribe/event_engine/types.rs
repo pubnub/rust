@@ -6,6 +6,8 @@
 //!
 //! [`PubNub`]:https://www.pubnub.com/
 
+#[cfg(feature = "std")]
+use crate::core::event_engine::CancellationTask;
 use crate::{
     lib::{
         alloc::collections::HashSet,
@@ -222,10 +224,11 @@ pub(crate) struct SubscriptionParams<'execution> {
     /// Time cursor.
     pub cursor: Option<&'execution SubscriptionCursor>,
 
-    /// Effect identifier.
+    /// Effect cancellation task.
     ///
-    /// Identifier of effect which requested to create request.
-    pub effect_id: &'execution str,
+    /// Task which completes when effect which requested to create request is
+    /// cancelled.
+    pub cancel_task: CancellationTask,
 }
 
 #[cfg(test)]

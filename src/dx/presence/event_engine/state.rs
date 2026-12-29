@@ -367,10 +367,8 @@ mod it_should {
             Arc::new(|_| async move { Ok(LeaveResult) }.boxed());
         let wait_call: Arc<WaitEffectExecutor> = Arc::new(|_| async move { Ok(()) }.boxed());
 
-        let (tx, _) = async_channel::bounded(1);
-
         EventEngine::new(
-            PresenceEffectHandler::new(heartbeat_call, leave_call, wait_call, tx),
+            PresenceEffectHandler::new(heartbeat_call, leave_call, wait_call),
             start_state,
             RuntimeTokio,
         )

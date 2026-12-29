@@ -15,11 +15,7 @@ use crate::{
 };
 
 #[cfg(feature = "std")]
-use crate::core::{
-    event_engine::{CancellationTask, EventEngine},
-    runtime::Runtime,
-    DataStream, PubNubEntity,
-};
+use crate::core::{event_engine::EventEngine, runtime::Runtime, DataStream, PubNubEntity};
 
 use crate::{
     dx::pubnub_client::PubNubClientInstance, lib::alloc::string::String,
@@ -463,27 +459,20 @@ where
     }
 
     fn subscribe_event_engine(&self) -> Arc<SubscribeEventEngine> {
-        let channel_bound = 10; // TODO: Think about this value
         let emit_messages_client = self.clone();
         let emit_status_client = self.clone();
         let subscribe_client = self.clone();
         let runtime = self.runtime.clone();
-        let (cancel_tx, cancel_rx) = async_channel::bounded::<String>(channel_bound);
 
         EventEngine::new(
             SubscribeEffectHandler::new(
                 Arc::new(move |params| {
-                    Self::subscribe_call(
-                        subscribe_client.clone(),
-                        params.clone(),
-                        cancel_rx.clone(),
-                    )
+                    Self::subscribe_call(subscribe_client.clone(), params.clone())
                 }),
                 Arc::new(move |status| Self::emit_status(emit_status_client.clone(), &status)),
                 Arc::new(Box::new(move |updates, cursor: SubscriptionCursor| {
                     Self::emit_messages(emit_messages_client.clone(), updates, cursor)
                 })),
-                cancel_tx,
             ),
             SubscribeState::Unsubscribed,
             runtime,
@@ -493,7 +482,6 @@ where
     fn subscribe_call(
         client: Self,
         params: event_engine::types::SubscriptionParams,
-        cancel_rx: async_channel::Receiver<String>,
     ) -> BoxFuture<'static, Result<SubscribeResult, PubNubError>> {
         let mut request = client
             .subscribe_request()
@@ -515,9 +503,7 @@ where
             }
         }
 
-        let cancel_task = CancellationTask::new(cancel_rx, params.effect_id.to_owned()); // TODO: needs to be owned?
-
-        request.execute_with_cancel(cancel_task).boxed()
+        request.execute_with_cancel(params.cancel_task).boxed()
     }
 
     /// Subscription event engine presence `join` announcement.
@@ -976,6 +962,64 @@ mod should {
         let status = client.status_stream().next().await.unwrap();
 
         assert!(matches!(status, ConnectionStatus::Connected));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn close_previous_long_poll_when_subscription_changes() {
+        use crate::lib::core::sync::atomic::{AtomicUsize, Ordering};
+
+        /// Decreases number of open requests when request future is dropped.
+        struct OpenRequest(Arc<AtomicUsize>);
+        impl Drop for OpenRequest {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+
+        #[derive(Default)]
+        struct LongPollTransport {
+            open: Arc<AtomicUsize>,
+        }
+
+        #[async_trait::async_trait]
+        impl Transport for LongPollTransport {
+            async fn send(&self, req: TransportRequest) -> Result<TransportResponse, PubNubError> {
+                let is_subscribe = req.path.starts_with("/v2/subscribe");
+                if is_subscribe && req.query_parameters["tt"] != "0" {
+                    self.open.fetch_add(1, Ordering::SeqCst);
+                    let _open = OpenRequest(self.open.clone());
+                    futures::future::pending::<()>().await;
+                }
+
+                Ok(TransportResponse {
+                    status: 200,
+                    body: Some(if is_subscribe {
+                        br#"{"t":{"t":"15628652479932717","r":4},"m":[]}"#.to_vec()
+                    } else {
+                        br#"{"status":200,"message":"OK","service":"Presence"}"#.to_vec()
+                    }),
+                    ..Default::default()
+                })
+            }
+        }
+
+        let open = Arc::new(AtomicUsize::new(0));
+        let client = client(Some(LongPollTransport { open: open.clone() }));
+        let mut subscriptions = vec![];
+
+        for id in 0..20 {
+            let subscription = client.channel(format!("channel-{id}")).subscription(None);
+            subscription.subscribe();
+            subscriptions.push(subscription);
+            tokio::time::sleep(tokio::time::Duration::from_millis(20)).await;
+        }
+
+        tokio::time::sleep(tokio::time::Duration::from_millis(300)).await;
+        assert_eq!(open.load(Ordering::SeqCst), 1);
+
+        client.unsubscribe_all();
+        tokio::time::sleep(tokio::time::Duration::from_millis(300)).await;
+        assert_eq!(open.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

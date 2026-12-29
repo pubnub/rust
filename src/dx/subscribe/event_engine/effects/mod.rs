@@ -1,11 +1,12 @@
 //! # Subscribe event engine effect module.
 
-use async_channel::Sender;
 use futures::future::BoxFuture;
-use spin::RwLock;
 
 use crate::{
-    core::{event_engine::Effect, PubNubError},
+    core::{
+        event_engine::{CancellationSource, Effect},
+        PubNubError,
+    },
     dx::subscribe::{
         event_engine::{
             types::{SubscriptionInput, SubscriptionParams},
@@ -57,15 +58,11 @@ pub(in crate::dx::subscribe) type EmitStatusEffectExecutor = dyn Fn(ConnectionSt
 pub(in crate::dx::subscribe) type EmitMessagesEffectExecutor =
     dyn Fn(Vec<Update>, SubscriptionCursor) + Send + Sync;
 
-// TODO: maybe move executor and cancellation_channel to super struct?
 pub(crate) enum SubscribeEffect {
     /// Initial subscribe effect invocation.
     Handshake {
         /// Unique effect identifier.
         id: String,
-
-        /// Whether handshake effect has been cancelled or not.
-        cancelled: RwLock<bool>,
 
         /// User input with channels and groups.
         ///
@@ -84,19 +81,16 @@ pub(crate) enum SubscribeEffect {
         /// Function which will be used to execute initial subscription.
         executor: Arc<SubscribeEffectExecutor>,
 
-        /// Cancellation channel.
+        /// Cancellation source.
         ///
-        /// Channel which will be used to cancel effect execution.
-        cancellation_channel: Sender<String>,
+        /// Source which will be used to cancel effect execution.
+        cancellation: CancellationSource,
     },
 
     /// Receive updates effect invocation.
     Receive {
         /// Unique effect identifier.
         id: String,
-
-        /// Whether receive effect has been cancelled or not.
-        cancelled: RwLock<bool>,
 
         /// User input with channels and groups.
         ///
@@ -115,10 +109,10 @@ pub(crate) enum SubscribeEffect {
         /// Function which will be used to execute receive updates.
         executor: Arc<SubscribeEffectExecutor>,
 
-        /// Cancellation channel.
+        /// Cancellation source.
         ///
-        /// Channel which will be used to cancel effect execution.
-        cancellation_channel: Sender<String>,
+        /// Source which will be used to cancel effect execution.
+        cancellation: CancellationSource,
     },
 
     /// Status change notification effect invocation.
@@ -211,19 +205,19 @@ impl Effect for SubscribeEffect {
     async fn run(&self) -> Vec<SubscribeEvent> {
         match self {
             Self::Handshake {
-                id,
                 input,
                 cursor,
                 executor,
+                cancellation,
                 ..
-            } => handshake::execute(input, cursor, id, executor).await,
+            } => handshake::execute(input, cursor, cancellation.task(), executor).await,
             Self::Receive {
-                id,
                 input,
                 cursor,
                 executor,
+                cancellation,
                 ..
-            } => receive::execute(input, cursor, id, executor).await,
+            } => receive::execute(input, cursor, cancellation.task(), executor).await,
             Self::EmitStatus {
                 status, executor, ..
             } => emit_status::execute(status.clone(), executor).await,
@@ -238,25 +232,8 @@ impl Effect for SubscribeEffect {
 
     fn cancel(&self) {
         match self {
-            Self::Handshake {
-                id,
-                cancelled,
-                cancellation_channel,
-                ..
-            }
-            | Self::Receive {
-                id,
-                cancelled,
-                cancellation_channel,
-                ..
-            } => {
-                {
-                    let mut cancelled_slot = cancelled.write();
-                    *cancelled_slot = true;
-                }
-                cancellation_channel
-                    .send_blocking(id.clone())
-                    .expect("cancellation pipe is broken!");
+            Self::Handshake { cancellation, .. } | Self::Receive { cancellation, .. } => {
+                cancellation.cancel()
             }
             _ => { /* cannot cancel other effects */ }
         }
@@ -264,8 +241,8 @@ impl Effect for SubscribeEffect {
 
     fn is_cancelled(&self) -> bool {
         match self {
-            Self::Handshake { cancelled, .. } | Self::Receive { cancelled, .. } => {
-                *cancelled.read()
+            Self::Handshake { cancellation, .. } | Self::Receive { cancellation, .. } => {
+                cancellation.is_cancelled()
             }
             _ => false,
         }
@@ -280,11 +257,11 @@ mod should {
 
     #[tokio::test]
     async fn send_cancellation_notification() {
-        let (tx, rx) = async_channel::bounded::<String>(1);
+        let cancellation = CancellationSource::new();
+        let cancel_task = cancellation.task();
 
         let effect = SubscribeEffect::Handshake {
             id: Uuid::new_v4().to_string(),
-            cancelled: RwLock::new(false),
             input: SubscriptionInput::new(&None, &None),
             cursor: None,
             executor: Arc::new(|_| {
@@ -296,11 +273,12 @@ mod should {
                 }
                 .boxed()
             }),
-            cancellation_channel: tx,
+            cancellation,
         };
 
         effect.cancel();
 
-        assert_eq!(rx.recv().await.unwrap(), effect.id());
+        cancel_task.wait_for_cancel().await;
+        assert!(effect.is_cancelled());
     }
 }

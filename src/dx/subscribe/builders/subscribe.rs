@@ -335,7 +335,10 @@ where
 #[cfg(test)]
 mod should {
     use super::*;
-    use crate::{core::TransportResponse, PubNubClientBuilder};
+    use crate::{
+        core::{event_engine::CancellationSource, TransportResponse},
+        PubNubClientBuilder,
+    };
 
     #[tokio::test]
     async fn be_able_to_cancel_subscribe_call() {
@@ -350,11 +353,9 @@ mod should {
             }
         }
 
-        let (tx, rx) = async_channel::bounded(1);
-
-        let cancel_task = CancellationTask::new(rx, "test".into());
-
-        tx.send("test".into()).await.unwrap();
+        let cancellation = CancellationSource::new();
+        let cancel_task = cancellation.task();
+        cancellation.cancel();
 
         let result = PubNubClientBuilder::with_transport(MockTransport)
             .with_keyset(crate::Keyset {

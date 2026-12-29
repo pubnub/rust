@@ -1,15 +1,13 @@
-use async_channel::Sender;
-use spin::rwlock::RwLock;
 use uuid::Uuid;
 
 use crate::{
-    core::event_engine::EffectHandler,
+    core::event_engine::{CancellationSource, EffectHandler},
     dx::subscribe::event_engine::{
         effects::{EmitMessagesEffectExecutor, EmitStatusEffectExecutor, SubscribeEffectExecutor},
         SubscribeEffect, SubscribeEffectInvocation,
     },
     lib::{
-        alloc::{string::String, sync::Arc},
+        alloc::sync::Arc,
         core::fmt::{Debug, Formatter, Result},
     },
 };
@@ -27,9 +25,6 @@ pub(crate) struct SubscribeEffectHandler {
 
     /// Emit messages function pointer.
     emit_messages: Arc<EmitMessagesEffectExecutor>,
-
-    /// Cancellation channel.
-    cancellation_channel: Sender<String>,
 }
 
 impl SubscribeEffectHandler {
@@ -38,13 +33,11 @@ impl SubscribeEffectHandler {
         subscribe_call: Arc<SubscribeEffectExecutor>,
         emit_status: Arc<EmitStatusEffectExecutor>,
         emit_messages: Arc<EmitMessagesEffectExecutor>,
-        cancellation_channel: Sender<String>,
     ) -> Self {
         Self {
             subscribe_call,
             emit_status,
             emit_messages,
-            cancellation_channel,
         }
     }
 }
@@ -55,21 +48,19 @@ impl EffectHandler<SubscribeEffectInvocation, SubscribeEffect> for SubscribeEffe
             SubscribeEffectInvocation::Handshake { input, cursor } => {
                 Some(SubscribeEffect::Handshake {
                     id: Uuid::new_v4().to_string(),
-                    cancelled: RwLock::new(false),
                     input: input.clone(),
                     cursor: cursor.clone(),
                     executor: self.subscribe_call.clone(),
-                    cancellation_channel: self.cancellation_channel.clone(),
+                    cancellation: CancellationSource::new(),
                 })
             }
             SubscribeEffectInvocation::Receive { input, cursor } => {
                 Some(SubscribeEffect::Receive {
                     id: Uuid::new_v4().to_string(),
-                    cancelled: RwLock::new(false),
                     input: input.clone(),
                     cursor: cursor.clone(),
                     executor: self.subscribe_call.clone(),
-                    cancellation_channel: self.cancellation_channel.clone(),
+                    cancellation: CancellationSource::new(),
                 })
             }
             SubscribeEffectInvocation::EmitStatus(status) => Some(SubscribeEffect::EmitStatus {

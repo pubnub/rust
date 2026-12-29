@@ -556,9 +556,6 @@ where
     /// Prepare presence event engine instance which will be used for `user_id`
     /// presence announcement and management.
     fn presence_event_engine(&self) -> Arc<PresenceEventEngine> {
-        let channel_bound = 3;
-        let (cancel_tx, cancel_rx) = async_channel::bounded::<String>(channel_bound);
-        let wait_cancel_rx = cancel_rx.clone();
         let runtime = self.runtime.clone();
         let heartbeat_call_client = self.clone();
         let leave_call_client = self.clone();
@@ -573,12 +570,12 @@ where
                 Arc::new(move |parameters| {
                     Self::leave_call(leave_call_client.clone(), parameters.clone())
                 }),
-                Arc::new(move |effect_id| {
+                Arc::new(move |cancel_task| {
                     let delay_in_secs = wait_call_client.config.presence.heartbeat_interval;
                     let inner_runtime_sleep = wait_runtime_sleep.clone();
 
                     Self::wait_call(
-                        effect_id,
+                        cancel_task,
                         Arc::new(move || {
                             if let Some(delay) = delay_in_secs {
                                 inner_runtime_sleep.clone().sleep(delay).boxed()
@@ -586,10 +583,8 @@ where
                                 ready(()).boxed()
                             }
                         }),
-                        wait_cancel_rx.clone(),
                     )
                 }),
-                cancel_tx,
             ),
             PresenceState::Inactive,
             runtime,
@@ -634,15 +629,12 @@ where
 
     /// Heartbeat idle.
     pub(crate) fn wait_call<F>(
-        effect_id: &str,
+        cancel_task: CancellationTask,
         delay: Arc<F>,
-        cancel_rx: async_channel::Receiver<String>,
     ) -> BoxFuture<'static, Result<(), PubNubError>>
     where
         F: Fn() -> BoxFuture<'static, ()> + Send + Sync + 'static,
     {
-        let cancel_task = CancellationTask::new(cancel_rx, effect_id.to_owned());
-
         async move {
             select_biased! {
                 _ = cancel_task.wait_for_cancel().fuse() => {
