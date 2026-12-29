@@ -39,6 +39,8 @@ allow = [
     # Permissive (MIT-like). Required by the rustls / aws-lc-rs TLS stack:
     # aws-lc-rs, aws-lc-sys, rustls-webpki and untrusted.
     "ISC",
+    # Permissive data license, approved for use.
+    "CDLA-Permissive-2.0",
     #"Apache-2.0 WITH LLVM-exception",
 ]
 confidence-threshold = 0.8
@@ -51,7 +53,7 @@ exceptions = [
 [[licenses.clarify]]
 name = "pubnub"
 expression = "LicenseRef-PubNub-Software-Development-Kit-License"
-license-files = [{ path = "LICENSE", hash = 0x48826f13 }, ]
+license-files = [{ path = "LICENSE", hash = 0x9dd8f7bb }, ]
 
 
 [licenses.private]
