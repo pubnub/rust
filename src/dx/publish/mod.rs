@@ -390,17 +390,33 @@ fn bool_to_numeric(value: bool) -> String {
     if value { "1" } else { "0" }.to_string()
 }
 
+/// Serialize message metadata to a JSON object.
+///
+/// It is written by hand because `serde` is an optional dependency.
 fn serialize_meta(meta: &HashMap<String, String>) -> String {
     let mut result = String::new();
     result.push('{');
-    meta.iter().for_each(|k| {
-        result.push_str(format!("\"{}\":\"{}\",", k.0.as_str(), k.1.as_str()).as_str());
+    meta.iter().enumerate().for_each(|(idx, (key, value))| {
+        if idx > 0 {
+            result.push(',');
+        }
+        push_json_string(&mut result, key);
+        result.push(':');
+        push_json_string(&mut result, value);
     });
-    if result.ends_with(',') {
-        result.remove(result.len() - 1);
-    }
     result.push('}');
     result
+}
+
+/// Append `value` as a JSON string with the escaping required by RFC 8259.
+fn push_json_string(json: &mut String, value: &str) {
+    json.push('"');
+    value.chars().for_each(|c| match c {
+        '"' | '\\' => json.extend(['\\', c]),
+        '\u{0}'..='\u{1f}' => json.push_str(&format!("\\u{:04x}", c as u32)),
+        _ => json.push(c),
+    });
+    json.push('"');
 }
 
 #[cfg(test)]
@@ -660,10 +676,36 @@ mod should {
     #[test_case(HashMap::new(), "{}" ; "empty hash map")]
     #[test_case(HashMap::from([("k".to_string(), "".to_string())]), "{\"k\":\"\"}" ; "empty value")]
     #[test_case(HashMap::from([("".to_string(), "v".to_string())]), "{\"\":\"v\"}" ; "empty key")]
+    #[test_case(HashMap::from([("k".to_string(), "say \"hi\"".to_string())]), r#"{"k":"say \"hi\""}"# ; "quotes in value")]
+    #[test_case(HashMap::from([("k\"1".to_string(), "v".to_string())]), r#"{"k\"1":"v"}"# ; "quote in key")]
+    #[test_case(HashMap::from([("k".to_string(), "C:\\new".to_string())]), r#"{"k":"C:\\new"}"# ; "backslash in value")]
+    #[test_case(HashMap::from([("k".to_string(), "a\nb\u{1f}".to_string())]), r#"{"k":"a\u000ab\u001f"}"# ; "control characters in value")]
+    #[test_case(HashMap::from([("k".to_string(), "x\",\"role\":\"admin".to_string())]), r#"{"k":"x\",\"role\":\"admin"}"# ; "value which looks like another key")]
+    #[test_case(HashMap::from([("k".to_string(), "zażółć 🦀 /".to_string())]), r#"{"k":"zażółć 🦀 /"}"# ; "unicode in value")]
     fn this_test_should_test_an_fn_itself(map: HashMap<String, String>, expected_json: &str) {
         let result = serialize_meta(&map);
 
         assert_eq!(expected_json, result);
+    }
+
+    #[test]
+    fn keep_meta_unchanged_after_parsing() {
+        let every_ascii: String = (0u8..=127).map(char::from).collect();
+        let meta = HashMap::from([
+            (every_ascii.clone(), every_ascii),
+            ("company".to_string(), "\"A\" \\ B".to_string()),
+        ]);
+
+        let result = client()
+            .publish_message("message")
+            .channel("chan")
+            .meta(meta.clone())
+            .prepare_context_with_request()
+            .unwrap();
+
+        let sent = result.data.query_parameters.get("meta").unwrap();
+        let parsed: HashMap<String, String> = serde_json::from_str(sent).unwrap();
+        assert_eq!(meta, parsed);
     }
 
     #[tokio::test]
