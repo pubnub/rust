@@ -128,6 +128,9 @@ fn logger_target() -> env_logger::Target {
 
 #[tokio::main]
 async fn main() {
+    // reqwest is built without a bundled rustls provider. Install the same
+    // provider as the SDK before `init_server` builds its own client.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     env_logger::builder()
         .target(logger_target())
         .try_init()
