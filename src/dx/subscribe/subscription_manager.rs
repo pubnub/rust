@@ -132,7 +132,7 @@ where
 
     pub fn notify_new_messages(&self, cursor: SubscriptionCursor, events: Vec<Update>) {
         if let Some(client) = self.client() {
-            client.handle_events(cursor.clone(), &events)
+            client.handle_events(&events)
         }
 
         self.event_handlers.write().retain(|_, weak_handler| {

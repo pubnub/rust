@@ -65,6 +65,11 @@ where
     /// Current event engine state.
     current_state: RwLock<S>,
 
+    /// Number of submitted invocations which cancel managed effects.
+    ///
+    /// Changed only while `current_state` is locked for writing.
+    cancellations: RwLock<usize>,
+
     /// Whether Event Engine still active.
     ///
     /// Event Engine can be used as long as it is active.  
@@ -93,6 +98,7 @@ where
             effect_dispatcher,
             effect_dispatcher_channel: channel_tx,
             current_state: RwLock::new(state),
+            cancellations: RwLock::new(0),
             active: RwLock::new(true),
         });
 
@@ -111,6 +117,15 @@ where
     /// Process event passed to the system and perform required transitions to
     /// new state if required.
     pub fn process(&self, event: &EI::Event) {
+        self.process_effect_event(event, None);
+    }
+
+    /// Process event which may come from a managed effect.
+    ///
+    /// Managed effect can complete at the moment when it is cancelled. Its event
+    /// is ignored if there were more than `cancellations` by now, because it
+    /// would be taken for the event of the effect which replaced it.
+    fn process_effect_event(&self, event: &EI::Event, cancellations: Option<usize>) {
         if !*self.active.read() {
             log::debug!("Can't process events because the event engine is not active.");
             return;
@@ -122,6 +137,11 @@ where
         // events processed at the same time can overwrite each other's state and
         // submit their invocations in the wrong order.
         let mut current_state = self.current_state.write();
+        if cancellations.is_some_and(|cancellations| cancellations != *self.cancellations.read()) {
+            log::debug!("Ignoring event of cancelled effect: {}", event.id());
+            return;
+        }
+
         if let Some(transition) = current_state.transition(event) {
             if let Some(state) = transition.state {
                 *current_state = state;
@@ -138,6 +158,10 @@ where
     ///
     /// This call never blocks.
     fn submit_invocation(&self, invocation: EI) {
+        if invocation.is_cancelling() {
+            *self.cancellations.write() += 1;
+        }
+
         if let Err(error) = self.effect_dispatcher_channel.try_send(invocation) {
             error!("Unable dispatch invocation: {error}")
         }
@@ -155,8 +179,10 @@ where
         let dispatcher = self.effect_dispatcher.clone();
 
         dispatcher.start(
-            move |events| {
-                events.iter().for_each(|event| engine_clone.process(event));
+            move |events, cancellations| {
+                events
+                    .iter()
+                    .for_each(|event| engine_clone.process_effect_event(event, cancellations));
             },
             runtime,
         );

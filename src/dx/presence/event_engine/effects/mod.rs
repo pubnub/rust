@@ -181,9 +181,9 @@ impl Effect for PresenceEffect {
                     let mut cancelled_slot = cancelled.write();
                     *cancelled_slot = true;
                 }
-                cancellation_channel
-                    .send_blocking(id.clone())
-                    .expect("Cancellation pipe is broken!");
+                // Effect dispatcher stops the effect anyway, so it is fine if the
+                // channel is full.
+                let _ = cancellation_channel.try_send(id.clone());
             }
             _ => { /* cannot cancel other effects */ }
         }
@@ -216,5 +216,29 @@ mod it_should {
 
         effect.cancel();
         assert_eq!(rx.recv().await.unwrap(), effect.id())
+    }
+
+    #[test]
+    fn not_block_wait_cancellation_when_channel_is_full() {
+        let (tx, _rx) = async_channel::bounded(1);
+        tx.try_send("another-effect".into()).unwrap();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+
+        let effect = PresenceEffect::Wait {
+            id: Uuid::new_v4().to_string(),
+            cancelled: RwLock::new(false),
+            input: PresenceInput::new(&None, &None),
+            executor: Arc::new(|_| Box::pin(async move { Ok(()) })),
+            cancellation_channel: tx,
+        };
+
+        // Separate thread lets the test fail instead of hanging.
+        std::thread::spawn(move || {
+            effect.cancel();
+            done_tx.send(effect.is_cancelled()).unwrap();
+        });
+
+        let is_cancelled = done_rx.recv_timeout(std::time::Duration::from_secs(5));
+        assert_eq!(is_cancelled, Ok(true));
     }
 }

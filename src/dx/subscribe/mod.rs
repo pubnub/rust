@@ -118,18 +118,8 @@ where
     ///
     /// # Arguments
     ///
-    /// * `cursor` - A time cursor for next portion of events.
     /// * `events` - A slice of real-time events from multiplexed subscription.
-    pub(crate) fn handle_events(&self, cursor: SubscriptionCursor, events: &[Update]) {
-        let mut cursor_slot = self.cursor.write();
-        if let Some(current_cursor) = cursor_slot.as_ref() {
-            cursor
-                .gt(current_cursor)
-                .then(|| *cursor_slot = Some(cursor));
-        } else {
-            *cursor_slot = Some(cursor);
-        }
-
+    pub(crate) fn handle_events(&self, events: &[Update]) {
         self.event_dispatcher.handle_events(events.to_vec())
     }
 
@@ -173,7 +163,6 @@ where
     pub fn clone_empty(&self) -> Self {
         Self {
             inner: Arc::clone(&self.inner),
-            cursor: Arc::clone(&self.cursor),
             event_dispatcher: Arc::clone(&self.event_dispatcher),
         }
     }
@@ -379,14 +368,11 @@ where
             .as_ref()
             .is_some_and(|manager| manager.is_handshaking());
 
-        let cursor = if is_handshaking {
+        if is_handshaking {
             // The previous connection may not work anymore, so the restarted
-            // request shouldn't use it. It continues with its own cursor.
+            // request shouldn't use it.
             self.reset_connections();
-            cursor
-        } else {
-            cursor.or_else(|| self.cursor.read().clone())
-        };
+        }
 
         if let Some(manager) = self.subscription_manager(false).read().as_ref() {
             #[cfg(feature = "presence")]
@@ -438,13 +424,8 @@ where
     /// Stop any actions for receiving real-time events processing for all
     /// created [`Subscription`] and [`SubscriptionSet`].
     pub fn unsubscribe_all(&self) {
-        {
-            let mut cursor = self.cursor.write();
-            *cursor = None;
-
-            if let Some(manager) = self.subscription_manager(false).write().as_mut() {
-                manager.unregister_all()
-            }
+        if let Some(manager) = self.subscription_manager(false).write().as_mut() {
+            manager.unregister_all()
         }
     }
 
@@ -756,6 +737,7 @@ impl<T, D> EventEmitter for PubNubClientInstance<T, D> {
 mod should {
     use futures::StreamExt;
     use spin::RwLock;
+    use test_case::test_case;
 
     use super::*;
     use crate::{
@@ -1069,6 +1051,9 @@ mod should {
 
         /// Number of open subscribe requests.
         open: Arc<RwLock<usize>>,
+
+        /// Notifies open subscribe requests that they should be rejected.
+        rejection: Arc<tokio::sync::Notify>,
     }
 
     #[async_trait::async_trait]
@@ -1091,7 +1076,8 @@ mod should {
 
             *self.open.write() += 1;
             let _request = OpenRequest(self.open.clone());
-            futures::future::pending().await
+            self.rejection.notified().await;
+            Ok(transport_response(403))
         }
     }
 
@@ -1144,15 +1130,37 @@ mod should {
         assert_eq!(open, Ok(1));
     }
 
+    #[tokio::test]
+    async fn ignore_failure_of_handshake_which_is_replaced_on_reconnect() {
+        let transport = LongPollTransport::default();
+        let (timetokens, open) = (transport.timetokens.clone(), transport.open.clone());
+        let rejection = transport.rejection.clone();
+        let client = client(Some(transport));
+        let mut statuses = client.status_stream();
+        let subscription = client.channel("my-channel").subscription(None);
+        subscription.subscribe();
+        wait_until(|| *open.read() == 1).await;
+
+        // Runtime has one thread, so it handles the failure after `reconnect`
+        // changed the state, but before the failed request is cancelled.
+        rejection.notify_waiters();
+        client.reconnect(None);
+
+        wait_until(|| timetokens.read().len() == 2 && *open.read() == 1).await;
+        assert!(statuses.next().now_or_never().is_none());
+    }
+
+    #[test_case(false; "during handshake")]
+    #[test_case(true; "after disconnect")]
     #[tokio::test(flavor = "multi_thread")]
-    async fn keep_subscription_timetoken_on_reconnect_during_handshake() {
+    async fn keep_subscription_timetoken_on_reconnect(is_disconnected: bool) {
         let transport = LongPollTransport::default();
         let (timetokens, open) = (transport.timetokens.clone(), transport.open.clone());
         let answers = transport.answers.clone();
         let client = client(Some(transport));
         let channel = client.channel("my-channel");
 
-        // The channel's client remembers the timetoken which is received here.
+        // Timetoken which is received here shouldn't be used later.
         *answers.write() = 2;
         let earlier_subscription = channel.subscription(None);
         earlier_subscription.subscribe();
@@ -1165,6 +1173,9 @@ mod should {
         let subscription = channel.subscription(None);
         subscription.subscribe_with_timetoken("16000000000000000");
         wait_until(|| timetokens.read().len() == 1).await;
+        if is_disconnected {
+            client.disconnect();
+        }
 
         *answers.write() = 1;
         channel.client().upgrade().unwrap().reconnect(None);
@@ -1173,6 +1184,7 @@ mod should {
         assert_eq!(*timetokens.read(), ["0", "0", "16000000000000000"]);
     }
 
+    #[cfg(feature = "reqwest")]
     #[tokio::test(flavor = "multi_thread")]
     async fn use_new_connection_on_reconnect_during_handshake() {
         use std::{

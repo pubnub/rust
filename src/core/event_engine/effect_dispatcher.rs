@@ -60,16 +60,20 @@ where
     }
 
     /// Prepare dispatcher for `invocations` processing.
+    ///
+    /// `completion` receives events of completed effect and, if effect is
+    /// managed, how many cancelling invocations were handled before it started.
     pub fn start<C, R>(self: &Arc<Self>, completion: C, runtime: R)
     where
         R: Runtime + 'static,
-        C: Fn(Vec<<EI as EffectInvocation>::Event>) + Clone + Send + 'static,
+        C: Fn(Vec<<EI as EffectInvocation>::Event>, Option<usize>) + Clone + Send + 'static,
     {
         let runtime_clone = runtime.clone();
         let cloned_self = self.clone();
 
         runtime.spawn(async move {
             log::info!("Event engine has started!");
+            let mut cancellations = 0;
 
             loop {
                 let invocation = cloned_self.invocations_channel.recv().await;
@@ -81,6 +85,10 @@ where
                         }
 
                         log::debug!("Received invocation: {}", invocation.id());
+                        if invocation.is_cancelling() {
+                            cancellations += 1;
+                        }
+
                         let effect = cloned_self.dispatch(&invocation);
                         let task_completion = completion.clone();
 
@@ -104,7 +112,9 @@ where
                                     cloned_self.remove_managed_effect(effect.id());
                                 }
 
-                                task_completion(events);
+                                let cancellations =
+                                    invocation.is_managed().then_some(cancellations);
+                                task_completion(events, cancellations);
                             });
                         } else if invocation.is_cancelling() {
                             log::debug!("Dispatched effect: {}", invocation.id());

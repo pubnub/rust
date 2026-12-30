@@ -19,7 +19,7 @@ use uuid::Uuid;
 ))]
 use crate::providers::futures_tokio::RuntimeTokio;
 #[cfg(all(any(feature = "subscribe", feature = "presence"), feature = "std"))]
-use crate::subscribe::{EventDispatcher, SubscriptionCursor, SubscriptionManager};
+use crate::subscribe::{EventDispatcher, SubscriptionManager};
 
 #[cfg(all(feature = "presence", feature = "std"))]
 use crate::presence::PresenceManager;
@@ -239,10 +239,6 @@ pub type PubNubClient = PubNubGenericClient<TransportReqwest, DeserializerSerde>
 pub struct PubNubClientInstance<T, D> {
     pub(crate) inner: Arc<PubNubClientRef<T, D>>,
 
-    /// Subscription time cursor.
-    #[cfg(all(feature = "subscribe", feature = "std"))]
-    pub(crate) cursor: Arc<RwLock<Option<SubscriptionCursor>>>,
-
     /// Real-time event dispatcher.
     #[cfg(all(feature = "subscribe", feature = "std"))]
     pub(crate) event_dispatcher: Arc<EventDispatcher>,
@@ -267,9 +263,6 @@ impl<T, D> Clone for PubNubClientInstance<T, D> {
     fn clone(&self) -> Self {
         Self {
             inner: Arc::clone(&self.inner),
-
-            #[cfg(all(feature = "subscribe", feature = "std"))]
-            cursor: Default::default(),
 
             #[cfg(all(feature = "subscribe", feature = "std"))]
             event_dispatcher: Arc::clone(&self.event_dispatcher),
@@ -1099,9 +1092,6 @@ impl<T, D> PubNubClientConfigBuilder<T, D> {
             .map(|client| {
                 PubNubClientInstance {
                     inner: Arc::new(client),
-
-                    #[cfg(all(feature = "subscribe", feature = "std"))]
-                    cursor: Default::default(),
 
                     #[cfg(all(feature = "subscribe", feature = "std"))]
                     event_dispatcher: Default::default(),
