@@ -21,6 +21,12 @@ use crate::core::{
     DataStream, PubNubEntity,
 };
 
+#[cfg(all(feature = "reqwest", feature = "std"))]
+use crate::{
+    lib::core::any::Any,
+    transport::{middleware::PubNubMiddleware, TransportReqwest},
+};
+
 use crate::{
     dx::pubnub_client::PubNubClientInstance, lib::alloc::string::String,
     subscribe::raw::RawSubscriptionBuilder,
@@ -326,7 +332,9 @@ where
     /// Resume real-time updates receiving.
     ///
     /// Restore real-time updates receive from previously subscribed channels
-    /// and groups by restoring connection to the [`PubNub`] network.
+    /// and groups by restoring connection to the [`PubNub`] network. If the
+    /// initial subscribe request is still in progress, it is cancelled and sent
+    /// again. The default transport uses a new connection for it.
     ///
     /// ```no_run
     /// use futures::StreamExt;
@@ -365,7 +373,20 @@ where
     pub fn reconnect(&self, cursor: Option<SubscriptionCursor>) {
         #[cfg(feature = "presence")]
         let mut input: Option<SubscriptionInput> = None;
-        let cursor = cursor.or_else(|| self.cursor.read().clone());
+        let is_handshaking = self
+            .subscription_manager(false)
+            .read()
+            .as_ref()
+            .is_some_and(|manager| manager.is_handshaking());
+
+        let cursor = if is_handshaking {
+            // The previous connection may not work anymore, so the restarted
+            // request shouldn't use it. It continues with its own cursor.
+            self.reset_connections();
+            cursor
+        } else {
+            cursor.or_else(|| self.cursor.read().clone())
+        };
 
         if let Some(manager) = self.subscription_manager(false).read().as_ref() {
             #[cfg(feature = "presence")]
@@ -397,6 +418,18 @@ where
             } else if let Some(presence) = self.presence_manager(false).read().as_ref() {
                 presence.reconnect();
             }
+        }
+    }
+
+    /// Make requests which are sent from now on use new connections.
+    ///
+    /// A transport provided by the user manages its connections by itself.
+    fn reset_connections(&self) {
+        #[cfg(feature = "reqwest")]
+        if let Some(middleware) =
+            (&self.transport as &dyn Any).downcast_ref::<PubNubMiddleware<TransportReqwest>>()
+        {
+            middleware.transport.reset_connections();
         }
     }
 
@@ -1003,5 +1036,212 @@ mod should {
         let message = subscription.iter().next();
 
         assert!(message.is_some());
+    }
+
+    /// Wait until `condition` is met, and fail if it doesn't happen in time.
+    async fn wait_until(condition: impl Fn() -> bool) {
+        for _ in 0..500 {
+            if condition() {
+                return;
+            }
+            tokio::time::sleep(tokio::time::Duration::from_millis(10)).await;
+        }
+        panic!("condition is not met in time");
+    }
+
+    /// Subscribe request which is open until its future is dropped.
+    struct OpenRequest(Arc<RwLock<usize>>);
+
+    impl Drop for OpenRequest {
+        fn drop(&mut self) {
+            *self.0.write() -= 1;
+        }
+    }
+
+    /// Transport which keeps subscribe requests open, except the answered ones.
+    #[derive(Default)]
+    struct LongPollTransport {
+        /// How many of the next subscribe requests should be answered.
+        answers: Arc<RwLock<usize>>,
+
+        /// Timetoken of each subscribe request.
+        timetokens: Arc<RwLock<Vec<String>>>,
+
+        /// Number of open subscribe requests.
+        open: Arc<RwLock<usize>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Transport for LongPollTransport {
+        async fn send(&self, req: TransportRequest) -> Result<TransportResponse, PubNubError> {
+            if !req.path.starts_with("/v2/subscribe") {
+                return Ok(transport_response(200));
+            }
+
+            self.timetokens
+                .write()
+                .push(req.query_parameters["tt"].clone());
+            {
+                let mut answers = self.answers.write();
+                if *answers > 0 {
+                    *answers -= 1;
+                    return Ok(transport_response(200));
+                }
+            }
+
+            *self.open.write() += 1;
+            let _request = OpenRequest(self.open.clone());
+            futures::future::pending().await
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn restart_handshake_on_each_reconnect() {
+        let transport = LongPollTransport::default();
+        let (timetokens, open) = (transport.timetokens.clone(), transport.open.clone());
+        let client = client(Some(transport));
+        let mut statuses = client.status_stream();
+        let subscription = client.channel("my-channel").subscription(None);
+        subscription.subscribe();
+
+        for reconnects in 0..20 {
+            if reconnects > 0 {
+                client.reconnect(None);
+            }
+            wait_until(|| timetokens.read().len() == reconnects + 1 && *open.read() == 1).await;
+        }
+
+        assert!(timetokens.read().iter().all(|timetoken| timetoken == "0"));
+        assert!(statuses.next().now_or_never().is_none());
+    }
+
+    #[test]
+    fn not_block_single_threaded_runtime_on_many_reconnects() {
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+
+        // Separate thread lets the test fail instead of hanging.
+        std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let transport = LongPollTransport::default();
+                    let open = transport.open.clone();
+                    let client = client(Some(transport));
+                    let subscription = client.channel("my-channel").subscription(None);
+                    subscription.subscribe();
+                    wait_until(|| *open.read() == 1).await;
+
+                    (0..200).for_each(|_| client.reconnect(None));
+                    // Lets the runtime handle all of them.
+                    tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+                    done_tx.send(*open.read()).unwrap();
+                });
+        });
+
+        let open = done_rx.recv_timeout(std::time::Duration::from_secs(5));
+        assert_eq!(open, Ok(1));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn keep_subscription_timetoken_on_reconnect_during_handshake() {
+        let transport = LongPollTransport::default();
+        let (timetokens, open) = (transport.timetokens.clone(), transport.open.clone());
+        let answers = transport.answers.clone();
+        let client = client(Some(transport));
+        let channel = client.channel("my-channel");
+
+        // The channel's client remembers the timetoken which is received here.
+        *answers.write() = 2;
+        let earlier_subscription = channel.subscription(None);
+        earlier_subscription.subscribe();
+        wait_until(|| timetokens.read().len() == 3).await;
+        earlier_subscription.unsubscribe();
+        wait_until(|| *open.read() == 0).await;
+        tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+        timetokens.write().clear();
+
+        let subscription = channel.subscription(None);
+        subscription.subscribe_with_timetoken("16000000000000000");
+        wait_until(|| timetokens.read().len() == 1).await;
+
+        *answers.write() = 1;
+        channel.client().upgrade().unwrap().reconnect(None);
+        wait_until(|| timetokens.read().len() == 3).await;
+
+        assert_eq!(*timetokens.read(), ["0", "0", "16000000000000000"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn use_new_connection_on_reconnect_during_handshake() {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+        };
+
+        // Server which never answers subscribe requests, and remembers on which connection it
+        // received each request.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let requests: Arc<RwLock<Vec<(usize, String)>>> = Default::default();
+        let received = requests.clone();
+        std::thread::spawn(move || {
+            for (connection, stream) in listener.incoming().enumerate() {
+                let (mut stream, received) = (stream.unwrap(), received.clone());
+                std::thread::spawn(move || {
+                    let lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                    for line in lines.map_while(Result::ok) {
+                        let Some(target) = line.strip_prefix("GET ") else {
+                            continue;
+                        };
+                        let path = target.split(['?', ' ']).next().unwrap().to_string();
+                        let is_subscribe = path.starts_with("/v2/subscribe");
+                        received.write().push((connection, path));
+                        if !is_subscribe {
+                            let _ =
+                                stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]");
+                        }
+                    }
+                });
+            }
+        });
+
+        let mut transport = crate::transport::TransportReqwest::new();
+        transport.set_hostname(origin);
+        let client = PubNubClientBuilder::with_transport(transport)
+            .with_keyset(Keyset {
+                subscribe_key: "demo",
+                publish_key: Some("demo"),
+                secret_key: None,
+            })
+            .with_user_id("user")
+            // Heartbeats would use connections too.
+            .with_heartbeat_interval(0)
+            .build()
+            .unwrap();
+        let subscription = client.channel("my-channel").subscription(None);
+        subscription.subscribe();
+        wait_until(|| requests.read().len() == 1).await;
+
+        // Leaves an idle connection which can be used by the next request.
+        let time_request = TransportRequest {
+            path: "/time/0".into(),
+            ..Default::default()
+        };
+        client.transport.send(time_request).await.unwrap();
+
+        client.reconnect(None);
+        wait_until(|| requests.read().len() == 3).await;
+
+        let subscribe_path = "/v2/subscribe/demo/my-channel/0";
+        assert_eq!(
+            *requests.read(),
+            [
+                (0, subscribe_path.to_string()),
+                (1, "/time/0".to_string()),
+                (2, subscribe_path.to_string())
+            ]
+        );
     }
 }

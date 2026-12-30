@@ -6,7 +6,11 @@ use crate::{
     lib::alloc::{string::String, sync::Arc, vec, vec::Vec},
 };
 use async_channel::Receiver;
+use futures::future::{AbortHandle, AbortRegistration, Abortable};
 use spin::rwlock::RwLock;
+
+/// Effect and the handle which stops its execution.
+type ManagedEffect<EF> = (Arc<EF>, AbortHandle);
 
 /// State machine effects dispatcher.
 #[derive(Debug)]
@@ -27,7 +31,7 @@ where
     /// State machines may have some effects that are exclusive and can only run
     /// one type of them at once. The dispatcher handles such effects
     /// and cancels them when required.
-    managed: Arc<RwLock<Vec<Arc<EF>>>>,
+    managed: Arc<RwLock<Vec<ManagedEffect<EF>>>>,
 
     /// `Effect invocation` handling channel.
     ///
@@ -80,7 +84,7 @@ where
                         let effect = cloned_self.dispatch(&invocation);
                         let task_completion = completion.clone();
 
-                        if let Some(effect) = effect {
+                        if let Some((effect, abort_registration)) = effect {
                             log::debug!("Dispatched effect: {}", effect.name());
                             let cloned_self = cloned_self.clone();
 
@@ -90,7 +94,11 @@ where
                                 if effect.is_cancelled() {
                                     return;
                                 }
-                                let events = effect.run().await;
+                                let Ok(events) =
+                                    Abortable::new(effect.run(), abort_registration).await
+                                else {
+                                    return;
+                                };
 
                                 if invocation.is_managed() {
                                     cloned_self.remove_managed_effect(effect.id());
@@ -116,16 +124,20 @@ where
     }
 
     /// Dispatch effect associated with `invocation`.
-    pub fn dispatch(&self, invocation: &EI) -> Option<Arc<EF>> {
+    ///
+    /// Returned effect should be executed with returned registration, so that
+    /// cancellation stops it.
+    pub fn dispatch(&self, invocation: &EI) -> Option<(Arc<EF>, AbortRegistration)> {
         if let Some(effect) = self.handler.create(invocation) {
             let effect = Arc::new(effect);
+            let (abort_handle, abort_registration) = AbortHandle::new_pair();
 
             if invocation.is_managed() {
                 let mut managed = self.managed.write();
-                managed.push(effect.clone());
+                managed.push((effect.clone(), abort_handle));
             }
 
-            Some(effect)
+            Some((effect, abort_registration))
         } else {
             if invocation.is_cancelling() {
                 self.cancel_effect(invocation);
@@ -141,15 +153,23 @@ where
     /// invocations.
     fn cancel_effect(&self, invocation: &EI) {
         let mut managed = self.managed.write();
-        if let Some(position) = managed.iter().position(|e| invocation.cancelling_effect(e)) {
-            managed.remove(position).cancel();
+        if let Some(position) = managed
+            .iter()
+            .position(|(effect, _)| invocation.cancelling_effect(effect))
+        {
+            let (effect, abort_handle) = managed.remove(position);
+            effect.cancel();
+            abort_handle.abort();
         }
     }
 
     /// Remove managed effect.
     fn remove_managed_effect(&self, effect_id: String) {
         let mut managed = self.managed.write();
-        if let Some(position) = managed.iter().position(|ef| ef.id() == effect_id) {
+        if let Some(position) = managed
+            .iter()
+            .position(|(effect, _)| effect.id() == effect_id)
+        {
             managed.remove(position);
         }
     }
@@ -272,7 +292,7 @@ mod should {
             "Non managed effects shouldn't be stored"
         );
 
-        assert_eq!(effect.unwrap().id(), "EFFECT_ONE");
+        assert_eq!(effect.unwrap().0.id(), "EFFECT_ONE");
     }
 
     #[tokio::test]
@@ -287,7 +307,7 @@ mod should {
             "Managed effect should be removed on completion"
         );
 
-        assert_eq!(effect.unwrap().id(), "EFFECT_TWO");
+        assert_eq!(effect.unwrap().0.id(), "EFFECT_TWO");
     }
 
     #[test]

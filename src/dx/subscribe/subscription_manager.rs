@@ -10,7 +10,7 @@ use crate::subscribe::traits::EventHandler;
 use crate::{
     dx::subscribe::{
         event_engine::{
-            event::SubscribeEvent, SubscribeEffectInvocation, SubscribeEventEngine,
+            event::SubscribeEvent, SubscribeEffectInvocation, SubscribeEventEngine, SubscribeState,
             SubscriptionInput,
         },
         result::Update,
@@ -241,6 +241,14 @@ where
 
     pub fn disconnect(&self) {
         self.event_engine.process(&SubscribeEvent::Disconnect);
+    }
+
+    /// Whether the initial subscribe request is in progress or not.
+    pub fn is_handshaking(&self) -> bool {
+        matches!(
+            self.event_engine.current_state(),
+            SubscribeState::Handshaking { .. }
+        )
     }
 
     pub fn reconnect(&self, cursor: Option<SubscriptionCursor>) {

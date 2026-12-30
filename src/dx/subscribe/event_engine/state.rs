@@ -389,12 +389,14 @@ impl SubscribeState {
     /// Event is sent each time when client asked to restore activity for
     /// channels / groups after which previously temporally stopped or restore
     /// after reconnection failures.
+    /// Handshake which is in progress is started again.
     fn reconnect_transition(
         &self,
         restore_cursor: &Option<SubscriptionCursor>,
     ) -> Option<Transition<Self, SubscribeEffectInvocation>> {
         match self {
-            Self::HandshakeStopped { input, cursor }
+            Self::Handshaking { input, cursor }
+            | Self::HandshakeStopped { input, cursor }
             | Self::HandshakeFailed { input, cursor, .. } => Some(self.transition_to(
                 Some(Self::Handshaking {
                     input: input.clone(),
@@ -820,6 +822,44 @@ mod should {
             cursor: Some(SubscriptionCursor { timetoken: "10".into(), region: 2 }),
         };
         "to handshaking with custom cursor on subscription restored"
+    )]
+    #[test_case(
+        SubscribeState::Handshaking {
+            input: SubscriptionInput::new(
+                &Some(vec!["ch1".to_string()]),
+                &Some(vec!["gr1".to_string()])
+            ),
+            cursor: Some(SubscriptionCursor { timetoken: "20".into(), region: 1 }),
+        },
+        SubscribeEvent::Reconnect { cursor: None },
+        SubscribeState::Handshaking {
+            input: SubscriptionInput::new(
+                &Some(vec!["ch1".to_string()]),
+                &Some(vec!["gr1".to_string()])
+            ),
+            cursor: Some(SubscriptionCursor { timetoken: "20".into(), region: 1 }),
+        };
+        "to handshaking with stored cursor on reconnect"
+    )]
+    #[test_case(
+        SubscribeState::Handshaking {
+            input: SubscriptionInput::new(
+                &Some(vec!["ch1".to_string()]),
+                &Some(vec!["gr1".to_string()])
+            ),
+            cursor: Some(SubscriptionCursor { timetoken: "20".into(), region: 1 }),
+        },
+        SubscribeEvent::Reconnect {
+            cursor: Some(SubscriptionCursor { timetoken: "10".into(), region: 2 })
+        },
+        SubscribeState::Handshaking {
+            input: SubscriptionInput::new(
+                &Some(vec!["ch1".to_string()]),
+                &Some(vec!["gr1".to_string()])
+            ),
+            cursor: Some(SubscriptionCursor { timetoken: "10".into(), region: 2 }),
+        };
+        "to handshaking with custom cursor on reconnect"
     )]
     #[test_case(
         SubscribeState::Handshaking {

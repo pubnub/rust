@@ -64,6 +64,7 @@ use crate::{
             boxed::Box,
             format,
             string::{String, ToString},
+            sync::Arc,
         },
         collections::HashMap,
     },
@@ -75,6 +76,7 @@ use reqwest::{
     header::{HeaderMap, HeaderName, HeaderValue, InvalidHeaderName, InvalidHeaderValue},
     StatusCode,
 };
+use spin::RwLock;
 
 /// This struct is used to send requests to the [`PubNub API`] using the
 /// [`reqwest`] crate. It is used as the transport type for the
@@ -86,7 +88,8 @@ use reqwest::{
 /// [`pubnub`]: ../index.html
 #[derive(Clone, Debug)]
 pub struct TransportReqwest {
-    reqwest_client: reqwest::Client,
+    /// Client which owns the connections. Clones of the transport share it.
+    reqwest_client: Arc<RwLock<reqwest::Client>>,
 
     /// The hostname to use for requests.
     /// It is used as the base URL for all requests.
@@ -192,17 +195,18 @@ pub(crate) fn install_default_crypto_provider() {
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn install_default_crypto_provider() {}
 
-/// Create a default async [`reqwest::Client`] after the crypto provider is
-/// installed.
-fn default_reqwest_client() -> reqwest::Client {
+/// Create an async [`reqwest::Client`] after the crypto provider is installed.
+fn build_reqwest_client() -> reqwest::Result<reqwest::Client> {
     install_default_crypto_provider();
-    reqwest::Client::default()
+    reqwest::Client::builder().build()
 }
 
 impl Default for TransportReqwest {
     fn default() -> Self {
         Self {
-            reqwest_client: default_reqwest_client(),
+            reqwest_client: Arc::new(RwLock::new(
+                build_reqwest_client().expect("Unable to create `reqwest` client"),
+            )),
             hostname: PUBNUB_DEFAULT_BASE_URL.into(),
         }
     }
@@ -242,12 +246,24 @@ impl TransportReqwest {
         self.hostname = hostname.into();
     }
 
+    /// Make requests which are sent from now on use new connections.
+    ///
+    /// Requests in progress aren't affected. Their connections are closed when
+    /// they complete.
+    #[cfg(all(feature = "subscribe", feature = "std"))]
+    pub(crate) fn reset_connections(&self) {
+        match build_reqwest_client() {
+            Ok(client) => *self.reqwest_client.write() = client,
+            Err(error) => log::error!("Unable to reset connections: {error}"),
+        }
+    }
+
     fn prepare_get_method(
         &self,
         _request: TransportRequest,
         url: String,
     ) -> Result<reqwest::RequestBuilder, PubNubError> {
-        Ok(self.reqwest_client.get(url))
+        Ok(self.reqwest_client.read().get(url))
     }
 
     fn prepare_post_method(
@@ -261,7 +277,7 @@ impl TransportReqwest {
                 details: "Body should not be empty for POST".into(),
                 response: None,
             })
-            .map(|vec_bytes| self.reqwest_client.post(url).body(vec_bytes))
+            .map(|vec_bytes| self.reqwest_client.read().post(url).body(vec_bytes))
     }
 
     fn prepare_delete_method(
@@ -269,7 +285,7 @@ impl TransportReqwest {
         _request: TransportRequest,
         url: String,
     ) -> Result<reqwest::RequestBuilder, PubNubError> {
-        Ok(self.reqwest_client.delete(url))
+        Ok(self.reqwest_client.read().delete(url))
     }
 }
 
@@ -791,8 +807,8 @@ mod should {
             .await;
 
         let transport = TransportReqwest {
-            reqwest_client: default_reqwest_client(),
             hostname: server.uri(),
+            ..Default::default()
         };
 
         let request = TransportRequest {
@@ -843,8 +859,8 @@ mod should {
             .await;
 
         let transport = TransportReqwest {
-            reqwest_client: default_reqwest_client(),
             hostname: server.uri(),
+            ..Default::default()
         };
 
         let request = TransportRequest {
@@ -877,8 +893,8 @@ mod should {
             .await;
 
         let transport = TransportReqwest {
-            reqwest_client: default_reqwest_client(),
             hostname: server.uri(),
+            ..Default::default()
         };
 
         let request = TransportRequest {

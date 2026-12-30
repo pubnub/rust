@@ -254,9 +254,9 @@ impl Effect for SubscribeEffect {
                     let mut cancelled_slot = cancelled.write();
                     *cancelled_slot = true;
                 }
-                cancellation_channel
-                    .send_blocking(id.clone())
-                    .expect("cancellation pipe is broken!");
+                // Effect dispatcher stops the effect anyway, so it is fine if the
+                // channel is full.
+                let _ = cancellation_channel.try_send(id.clone());
             }
             _ => { /* cannot cancel other effects */ }
         }
