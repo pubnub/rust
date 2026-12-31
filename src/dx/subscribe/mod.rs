@@ -361,8 +361,16 @@ where
     /// # }
     /// ```
     ///
+    /// # Arguments
+    ///
+    /// * `cursor` - Cursor from which to catch up on real-time updates. With
+    ///   `None`, updates continue from where they stopped. The same happens if
+    ///   the `timetoken` isn't a 17-digit PubNub timetoken: such a `cursor`,
+    ///   `"0"` included, is ignored.
+    ///
     /// [`PubNub`]: https://www.pubnub.com
     pub fn reconnect(&self, cursor: Option<SubscriptionCursor>) {
+        let cursor = cursor.filter(SubscriptionCursor::is_valid);
         #[cfg(feature = "presence")]
         let mut input: Option<SubscriptionInput> = None;
         let cursor = cursor.or_else(|| self.cursor.read().clone());
@@ -723,6 +731,7 @@ impl<T, D> EventEmitter for PubNubClientInstance<T, D> {
 mod should {
     use futures::StreamExt;
     use spin::RwLock;
+    use test_case::test_case;
 
     use super::*;
     use crate::{
@@ -976,6 +985,35 @@ mod should {
         let status = client.status_stream().next().await.unwrap();
 
         assert!(matches!(status, ConnectionStatus::Connected));
+    }
+
+    #[test_case("0".into(), "17613449864766754"; "zero timetoken")]
+    #[test_case(SubscriptionCursor::default(), "17613449864766754"; "default cursor")]
+    #[test_case("1600000000".into(), "17613449864766754"; "too few digits")]
+    #[test_case("not-a-timetoken".into(), "17613449864766754"; "not a number")]
+    #[test_case("16000000000000000".into(), "16000000000000000"; "valid timetoken")]
+    #[tokio::test]
+    async fn use_only_valid_timetoken_on_reconnect(cursor: SubscriptionCursor, expected: &str) {
+        let (sender, timetokens) = async_channel::unbounded();
+        let transport = MockTransportWithHandler {
+            response: None,
+            request_handler: Some(Box::new(move |req| {
+                if req.path.starts_with("/v2/subscribe") {
+                    let _ = sender.try_send(req.query_parameters["tt"].clone());
+                }
+            })),
+        };
+        let client = client(Some(transport));
+        let subscription = client.channel("my-channel").subscription(None);
+        subscription.subscribe();
+        while timetokens.recv().await.unwrap() != "17613449864766754" {}
+
+        client.disconnect();
+        client.reconnect(Some(cursor));
+
+        // The first request after `reconnect` is a handshake, which always uses `0`.
+        while timetokens.recv().await.unwrap() != "0" {}
+        assert_eq!(timetokens.recv().await.unwrap(), expected);
     }
 
     #[tokio::test]
