@@ -1172,7 +1172,8 @@ mod should {
 
         let subscription = channel.subscription(None);
         subscription.subscribe_with_timetoken("16000000000000000");
-        wait_until(|| timetokens.read().len() == 1).await;
+        // Request which isn't open yet could take the answer set below.
+        wait_until(|| timetokens.read().len() == 1 && *open.read() == 1).await;
         if is_disconnected {
             client.disconnect();
         }
